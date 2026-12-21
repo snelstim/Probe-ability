@@ -54,8 +54,12 @@ DEFAULT_COOK_NAME = "Cook"
 # Minimum seconds between recorded readings (debounce)
 MIN_READING_INTERVAL = 30
 
-# Seconds after a sensor state event before evaluating auto-stop
-AUTO_STOP_DELAY = 5
+# Auto-stop: how long every active probe has to be gone before the cook ends.
+# A probe reading a static 0 has been unplugged. An unavailable one may only be
+# out of Bluetooth range (a real cook has dropped out for 72 minutes and carried
+# on), so it gets two hours.
+AUTO_STOP_DELAY = 5                     # seconds, probe reads 0
+AUTO_STOP_UNAVAILABLE_DELAY = 2 * 60 * 60   # seconds, probe unavailable or missing
 
 # Peak temps within this margin of target count as reached — typical meat
 # probe accuracy is ±0.5°C, so a 53.5° peak against a 54° target is done.

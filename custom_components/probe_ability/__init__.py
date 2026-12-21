@@ -33,6 +33,7 @@ from .const import (
     ATTR_COOK_NAME,
     ATTR_TARGET_TEMP,
     AUTO_STOP_DELAY,
+    AUTO_STOP_UNAVAILABLE_DELAY,
     CONF_AMBIENT_SENSOR,
     CONF_EXPORT_DATA,
     CONF_LIVE_ACTIVITY_AMBIENT,
@@ -314,7 +315,8 @@ class CookMonitor:
         self.probe_target: list[float] = [DEFAULT_TARGET_TEMP] * probe_count
         self.probe_name: list[str] = [DEFAULT_COOK_NAME] * probe_count
         self._last_reading_ts: list[float] = [0.0] * probe_count
-        self._probe_disconnected_since: list[float | None] = [None] * probe_count
+        # Per probe: (monotonic time it went missing, seconds it may stay so)
+        self._probe_gone: list[tuple[float, float] | None] = [None] * probe_count
         self._auto_stop_unsub: object | None = None
 
         # Runtime mode — set when a cook is started
@@ -499,35 +501,77 @@ class CookMonitor:
             return False
         return True
 
-    def _update_probe_disconnect_timestamps(self) -> None:
-        """Track when each active probe first goes missing.
+    def _probe_gone_delay(self, probe_index: int) -> float | None:
+        """Seconds this probe may stay as it is before it counts as gone.
 
-        Called after every sensor state-change event.  _probe_sensor_ok() already
-        enforces the Bluetooth grace window, so a False result means the probe
-        has been truly gone for >= _BLUETOOTH_GRACE_SECONDS.
+        None while it is reporting a temperature.
         """
+        sensors = self._probe_sensors()
+        entity_id = sensors[probe_index] if probe_index < len(sensors) else None
+        state = self.hass.states.get(entity_id) if entity_id else None
+        try:
+            value = float(state.state)
+        except (AttributeError, ValueError, TypeError):
+            return AUTO_STOP_UNAVAILABLE_DELAY  # missing, unavailable, unknown
+        return AUTO_STOP_DELAY if value == 0.0 else None
+
+    def _update_probe_gone(self) -> None:
+        """Track when each active probe first went missing."""
         now = time.monotonic()
         for i in range(len(self.predictors)):
-            if not self.probe_active[i]:
-                self._probe_disconnected_since[i] = None
-                continue
-            if self._probe_sensor_ok(i):
-                self._probe_disconnected_since[i] = None
-            elif self._probe_disconnected_since[i] is None:
+            delay = self._probe_gone_delay(i) if self.probe_active[i] else None
+            if delay is None:
+                self._probe_gone[i] = None
+            elif self._probe_gone[i] is None or self._probe_gone[i][1] != delay:
+                # Unavailable and reading 0 each get their own full delay
                 _LOGGER.debug("Probe %d gone — auto-stop watch started", i + 1)
-                self._probe_disconnected_since[i] = now
+                self._probe_gone[i] = (now, delay)
+
+    def _auto_stop_due(self) -> float | None:
+        """Monotonic time the cook should auto-stop; None while a probe reports."""
+        due: list[float] = []
+        for i, active in enumerate(self.probe_active):
+            if not active:
+                continue
+            gone = self._probe_gone[i]
+            if gone is None:
+                return None
+            due.append(gone[0] + gone[1])
+        return max(due, default=None)
+
+    @callback
+    def _cancel_auto_stop(self) -> None:
+        if self._auto_stop_unsub is not None:
+            self._auto_stop_unsub()
+            self._auto_stop_unsub = None
+
+    @callback
+    def _arm_auto_stop(self) -> None:
+        """(Re)set the auto-stop timer to match the current sensor states.
+
+        The timer is needed because a thermometer that is switched off sends no
+        further state changes to react to.
+        """
+        self._cancel_auto_stop()
+        self._update_probe_gone()
+        due = self._auto_stop_due()
+        if due is not None:
+            self._auto_stop_unsub = async_call_later(
+                self.hass, max(due - time.monotonic(), 0), self._check_auto_stop
+            )
 
     @callback
     def _check_auto_stop(self, _now=None) -> None:
-        """Auto-stop if all active probes have been disconnected long enough."""
+        """Auto-stop if all active probes have been gone long enough."""
         self._auto_stop_unsub = None
-        if not self.active:
+        self._update_probe_gone()
+        due = self._auto_stop_due()
+        if due is None:
+            return
+        if due > time.monotonic():
+            self._arm_auto_stop()
             return
         active_indices = [i for i, a in enumerate(self.probe_active) if a]
-        if not active_indices:
-            return
-        if not all(self._probe_disconnected_since[i] is not None for i in active_indices):
-            return
         labels = ", ".join(self.probe_label(i) for i in active_indices)
         _LOGGER.warning(
             "Auto-stopping cook '%s' — all probes (%s) have been disconnected",
@@ -579,7 +623,7 @@ class CookMonitor:
                     self.probe_target.append(DEFAULT_TARGET_TEMP)
                     self.probe_name.append(DEFAULT_COOK_NAME)
                 self._last_reading_ts = [0.0] * len(self.predictors)
-                self._probe_disconnected_since = [None] * len(self.predictors)
+                self._probe_gone = [None] * len(self.predictors)
                 # A cook saved on a slot that has no sensor can never get a
                 # reading (a save from before slot numbering — probes 1 and 4
                 # used to be stored as 0 and 1 — or a probe cleared while it
@@ -604,6 +648,7 @@ class CookMonitor:
 
             if self.active:
                 self._start_listening()
+                self._arm_auto_stop()
                 self._schedule_live_activity_restore()
                 _LOGGER.info(
                     "Restored active cook (mode=%s, probes=%s)",
@@ -713,8 +758,10 @@ class CookMonitor:
             self.probe_target[i] = target_temp
             self.probe_name[i] = cook_name
             self._last_reading_ts[i] = 0.0
+            self._probe_gone[i] = None
 
         self._start_listening()
+        self._arm_auto_stop()
         self._notify_entities()
         self.live_activity.refresh(self, force=True)
         self.hass.async_create_task(self.async_save())
@@ -725,10 +772,6 @@ class CookMonitor:
         probe_index=None: stop all probes.
         probe_index=i: stop only probe i (individual mode).
         """
-        if self._auto_stop_unsub is not None:
-            self._auto_stop_unsub()
-            self._auto_stop_unsub = None
-
         indices = (
             list(range(len(self.predictors)))
             if probe_index is None
@@ -802,11 +845,13 @@ class CookMonitor:
             self.predictors[i].reset()
             self.probe_name[i] = DEFAULT_COOK_NAME
             self._last_reading_ts[i] = 0.0
-            self._probe_disconnected_since[i] = None
+            self._probe_gone[i] = None
 
         # Stop listening only when all probes are idle
         if not self.active:
             self._stop_listening()
+        # Cancels the timer when idle; otherwise re-evaluates the remaining probes
+        self._arm_auto_stop()
 
         self._notify_entities()
         # Reconcile: clears the activities of probes that are no longer active
@@ -1039,9 +1084,7 @@ class CookMonitor:
     @callback
     def async_stop(self) -> None:
         """Clean up on unload."""
-        if self._auto_stop_unsub is not None:
-            self._auto_stop_unsub()
-            self._auto_stop_unsub = None
+        self._cancel_auto_stop()
         self._stop_listening()
 
     @callback
@@ -1049,6 +1092,10 @@ class CookMonitor:
         """Handle sensor state change — route readings to the correct probe."""
         if not self.active:
             return
+
+        # First: switching the thermometer off takes the ambient sensor with it,
+        # which returns early below
+        self._arm_auto_stop()
 
         now = time.time()
         probe_sensors = self._probe_sensors()
@@ -1083,12 +1130,6 @@ class CookMonitor:
             self.predictors[i].add_reading(now, internal, ambient)
             self._last_reading_ts[i] = now
             reading_added = True
-
-        self._update_probe_disconnect_timestamps()
-        if self._auto_stop_unsub is None and self.active:
-            self._auto_stop_unsub = async_call_later(
-                self.hass, AUTO_STOP_DELAY, self._check_auto_stop
-            )
 
         self._notify_entities()
         # Only re-evaluate the Live Activity when a probe reading was actually

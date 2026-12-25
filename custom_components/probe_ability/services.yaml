@@ -88,3 +88,60 @@ set_target:
           min: 0
           max: 3
           step: 1
+
+add_timer:
+  name: Add timer
+  description: Add a reminder to the cook, optionally with actions to run. It counts from now while a cook is running, otherwise from the start of the next cook.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID (optional if only one instance).
+      required: false
+      selector:
+        text:
+    duration:
+      name: Duration
+      description: How long until the timer finishes.
+      required: true
+      example: "01:00:00"
+      selector:
+        duration:
+    description:
+      name: Description
+      description: What to do when the timer finishes.
+      required: false
+      example: "Flip the meat"
+      selector:
+        text:
+    probe_index:
+      name: Probe index
+      description: "The probe this timer belongs to: its number minus 1 (0–3). Omit for the whole cook."
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 3
+          step: 1
+    actions:
+      name: Actions
+      description: Actions to run when the timer finishes.
+      required: false
+      selector:
+        action:
+
+remove_timer:
+  name: Remove timer
+  description: Cancel a timer, or dismiss one that has finished.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID (optional if only one instance).
+      required: false
+      selector:
+        text:
+    timer_id:
+      name: Timer ID
+      description: The timer's id, from the timers attribute of the time remaining sensor.
+      required: true
+      selector:
+        text:

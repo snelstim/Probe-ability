@@ -41,6 +41,7 @@ from .const import (
     CONF_PROBE_NAME_4,
     CONF_SHARE_DATA,
     CONF_TEMP_UNIT,
+    CONF_TIMER_TARGETS,
     DEFAULT_LIVE_ACTIVITY_AMBIENT,
     DOMAIN,
     LIVE_ACTIVITY_MIN_HA,
@@ -50,6 +51,7 @@ from .const import (
     TEMP_UNIT_FAHRENHEIT,
     display_unit,
 )
+from .timers import timer_targets
 
 SETUP_SCHEMA = vol.Schema(
     {
@@ -175,8 +177,8 @@ class CookPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ProbeAbilityOptionsFlow(OptionsFlow):
-    """Options: which Companion-app devices receive a cook-progress Live Activity,
-    and whether it shows the ambient temperature.
+    """Options: which Companion-app devices receive a cook-progress Live Activity
+    (and whether it shows the ambient temperature) and the timer reminders.
 
     Applied in place by the entry's update listener — no reload, so an
     active cook is not interrupted.
@@ -197,6 +199,7 @@ class ProbeAbilityOptionsFlow(OptionsFlow):
                             CONF_LIVE_ACTIVITY_AMBIENT, DEFAULT_LIVE_ACTIVITY_AMBIENT
                         )
                     ),
+                    CONF_TIMER_TARGETS: list(user_input.get(CONF_TIMER_TARGETS, [])),
                 },
             )
 
@@ -204,6 +207,7 @@ class ProbeAbilityOptionsFlow(OptionsFlow):
         show_ambient = self.config_entry.options.get(
             CONF_LIVE_ACTIVITY_AMBIENT, DEFAULT_LIVE_ACTIVITY_AMBIENT
         )
+        current_timer = timer_targets(self.config_entry.options)
         discovered = [
             name
             for name in self.hass.services.async_services_for_domain("notify")
@@ -213,21 +217,23 @@ class ProbeAbilityOptionsFlow(OptionsFlow):
         # not registered right now, so reopening the dialog never drops them.
         options = [
             SelectOptionDict(value=name, label=name)
-            for name in sorted(set(discovered) | set(current))
+            for name in sorted(set(discovered) | set(current) | set(current_timer))
         ]
+        phones = SelectSelector(
+            SelectSelectorConfig(
+                options=options,
+                multiple=True,
+                custom_value=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        )
         schema = vol.Schema(
             {
-                vol.Optional(CONF_LIVE_ACTIVITY_TARGETS, default=current): SelectSelector(
-                    SelectSelectorConfig(
-                        options=options,
-                        multiple=True,
-                        custom_value=True,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
+                vol.Optional(CONF_LIVE_ACTIVITY_TARGETS, default=current): phones,
                 vol.Optional(
                     CONF_LIVE_ACTIVITY_AMBIENT, default=show_ambient
                 ): BooleanSelector(),
+                vol.Optional(CONF_TIMER_TARGETS, default=current_timer): phones,
             }
         )
 

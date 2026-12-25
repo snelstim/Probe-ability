@@ -254,6 +254,12 @@ class CookTimeRemainingSensor(CookPredictorSensorBase):
             # lists below have one entry per slot, empty slots included.
             "probe_count": len(predictors),
             "probe_active": list(self._monitor.probe_active),
+            # When each slot last recorded a reading (epoch seconds, None
+            # without one) — the card shows it when a probe goes silent.
+            "probe_last_reading_ts": [
+                round(p.readings[-1][0]) if p.readings else None
+                for p in predictors
+            ],
             # Configured display names ("Green" …), None where unnamed
             "probe_names": list(self._monitor.probe_labels),
             # The internal sensor of each slot, None for an empty slot — lets
@@ -267,6 +273,9 @@ class CookTimeRemainingSensor(CookPredictorSensorBase):
             # card's (optional) ambient readiness check.
             "ambient_sensor": self._entry.data.get(CONF_AMBIENT_SENSOR),
         }
+
+        # Cook timers of the whole instance (see timers.py)
+        attrs["timers"] = self._monitor.timers.as_attributes()
 
         if idx == 0:
             attrs["temp_unit"] = display_unit(self._entry.data)

@@ -1,0 +1,407 @@
+"""Cook timers: "after 1 hour, flip the meat", optionally running actions.
+
+A timer added while its cook is running counts from now.  One added before the
+cook is *planned*: it starts counting when the cook does.  Finished timers stay
+in the list (the card shows them as an alert) until dismissed; stopping the cook
+drops every timer that had started, so an action never runs for a cook that is
+over.
+
+When a timer finishes it raises a Home Assistant notification, pushes to the
+configured phones, fires EVENT_TIMER_FINISHED and runs its actions — a list in
+Home Assistant's own action syntax, so anything an automation can do works.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+import uuid
+from copy import deepcopy
+from dataclasses import asdict, dataclass, fields
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
+
+from .const import (
+    CONF_LIVE_ACTIVITY_TARGETS,
+    CONF_TIMER_TARGETS,
+    DEFAULT_COOK_NAME,
+    DOMAIN,
+    EVENT_TIMER_FINISHED,
+    MAX_TIMER_DESCRIPTION,
+    MAX_TIMERS,
+    PROBE_MODE_COMBINED,
+    TIMER_ACTION_GRACE,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+_ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+
+
+def timer_targets(options) -> list[str]:
+    """Notify services for timer reminders: the Live Activity phones until set."""
+    if CONF_TIMER_TARGETS in options:
+        return list(options[CONF_TIMER_TARGETS])
+    return list(options.get(CONF_LIVE_ACTIVITY_TARGETS, []))
+
+
+@dataclass
+class CookTimer:
+    """One timer.  ``due_ts`` is None while it is waiting for its cook to start."""
+
+    id: str
+    description: str
+    delay_s: float
+    probe: int | None = None        # slot it belongs to; None = the whole cook
+    actions: list | None = None     # raw action config, as given
+    user_id: str | None = None      # who added it; the actions run as this user
+    due_ts: float | None = None
+    fired_ts: float | None = None
+    action_failed: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict) -> CookTimer:
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def _entity_ids(action) -> list[str]:
+    """Plain entity ids an action targets (templates and areas are skipped)."""
+    if not isinstance(action, dict):
+        return []
+    found: list[str] = []
+    for part in (action, action.get("target"), action.get("data")):
+        ids = part.get("entity_id") if isinstance(part, dict) else None
+        for entity_id in [ids] if isinstance(ids, str) else ids or []:
+            if isinstance(entity_id, str) and _ENTITY_ID.fullmatch(entity_id):
+                found.append(entity_id)
+    return found
+
+
+def describe_action(actions: list | None) -> dict | None:
+    """What the card shows for a timer's actions.
+
+    ``entity_id`` and ``value`` are only filled in for a single simple action,
+    such as the ones the card itself creates.
+    """
+    if not actions:
+        return None
+    first = actions[0] if len(actions) == 1 and isinstance(actions[0], dict) else {}
+    ids = _entity_ids(first)
+    data = first.get("data") if isinstance(first.get("data"), dict) else {}
+    return {
+        "action": first.get("action") or first.get("service"),
+        "entity_id": ids[0] if len(ids) == 1 else None,
+        "value": data.get("temperature", data.get("value")),
+    }
+
+
+class CookTimers:
+    """The timers of one CookMonitor."""
+
+    def __init__(self, monitor) -> None:
+        self._monitor = monitor
+        self._hass = monitor.hass
+        self._timers: list[CookTimer] = []
+        self._unsubs: dict[str, object] = {}
+        self._start_unsub = None
+
+    # ── Views ────────────────────────────────────────────────────────────
+
+    def to_list(self) -> list[dict]:
+        """For the store."""
+        return [asdict(t) for t in self._timers]
+
+    def as_attributes(self) -> list[dict]:
+        """For the sensors, which the card reads."""
+        return [
+            {
+                "id": t.id,
+                "description": t.description,
+                "probe": t.probe,
+                "delay_s": round(t.delay_s),
+                "due_ts": round(t.due_ts) if t.due_ts is not None else None,
+                "finished": t.fired_ts is not None,
+                "action": describe_action(t.actions),
+                "action_failed": t.action_failed,
+            }
+            for t in self._timers
+        ]
+
+    # ── Changes ──────────────────────────────────────────────────────────
+
+    def add(
+        self,
+        delay_s: float,
+        description: str = "",
+        probe: int | None = None,
+        actions: list | None = None,
+        user_id: str | None = None,
+    ) -> CookTimer:
+        """Add a timer: running if its cook is, else planned."""
+        if probe is not None and not self._monitor.probe_configured(probe):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="timer_probe_not_configured",
+                translation_placeholders={"probe": self._monitor.probe_label(probe)},
+            )
+        if delay_s <= 0:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="timer_no_duration"
+            )
+        if len(self._timers) >= MAX_TIMERS:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="too_many_timers",
+                translation_placeholders={"max": str(MAX_TIMERS)},
+            )
+        timer = CookTimer(
+            id=uuid.uuid4().hex[:12],
+            description=(
+                " ".join(description.split())[:MAX_TIMER_DESCRIPTION]
+                or self._monitor.texts("timer_default")
+            ),
+            delay_s=float(delay_s),
+            probe=probe,
+            actions=actions or None,
+            user_id=user_id,
+        )
+        self._timers.append(timer)
+        if self._cooking(timer):
+            self._begin(timer)
+        self._changed()
+        return timer
+
+    def remove(self, timer_id: str) -> None:
+        """Cancel a timer, or dismiss a finished one."""
+        timer = next((t for t in self._timers if t.id == timer_id), None)
+        if timer is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="timer_not_found"
+            )
+        self._drop(timer)
+        if timer.fired_ts is not None:
+            self._hass.async_create_task(
+                self._hass.services.async_call(
+                    "persistent_notification",
+                    "dismiss",
+                    {"notification_id": self._notification_id(timer)},
+                )
+            )
+        self._changed()
+
+    # ── Following the cook (the monitor notifies and saves after these) ──
+
+    def cook_started(self) -> None:
+        """Start the planned timers whose cook is now running."""
+        for timer in self._timers:
+            if timer.due_ts is None and self._cooking(timer):
+                self._begin(timer)
+
+    def cook_stopped(self) -> None:
+        """Drop started timers whose cook has ended; planned ones stay."""
+        for timer in [t for t in self._timers if t.due_ts is not None]:
+            if not self._cooking(timer):
+                self._drop(timer)
+
+    def _cooking(self, timer: CookTimer) -> bool:
+        monitor = self._monitor
+        if timer.probe is None or monitor.probe_mode == PROBE_MODE_COMBINED:
+            return monitor.active
+        return timer.probe < len(monitor.probe_active) and monitor.probe_active[timer.probe]
+
+    # ── Restart ──────────────────────────────────────────────────────────
+
+    def load(self, saved: list | None) -> None:
+        """Take over the stored timers; restore() sets them going."""
+        for data in saved or []:
+            try:
+                timer = CookTimer.from_dict(data)
+            except TypeError:
+                _LOGGER.warning("Ignoring an unreadable stored timer")
+                continue
+            if timer.probe is None or self._monitor.probe_configured(timer.probe):
+                self._timers.append(timer)
+
+    def restore(self) -> None:
+        """Resume after a restart, once Home Assistant is up.
+
+        Waiting matters for a timer that ran out in the meantime: its action
+        needs the integration it controls.
+        """
+        self.cook_stopped()
+
+        @callback
+        def _resume(_event=None) -> None:
+            self._start_unsub = None
+            for timer in list(self._timers):
+                if timer.due_ts is not None and timer.fired_ts is None:
+                    self._arm(timer)
+
+        if self._hass.is_running:
+            _resume()
+        elif self._timers:
+            self._start_unsub = self._hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED, _resume
+            )
+
+    @callback
+    def async_stop(self) -> None:
+        """Unload: nothing may fire any more, the timers themselves are saved."""
+        if self._start_unsub is not None:
+            self._start_unsub()
+            self._start_unsub = None
+        for unsub in self._unsubs.values():
+            unsub()
+        self._unsubs.clear()
+
+    # ── Running ──────────────────────────────────────────────────────────
+
+    def _begin(self, timer: CookTimer) -> None:
+        timer.due_ts = time.time() + timer.delay_s
+        self._arm(timer)
+
+    def _arm(self, timer: CookTimer) -> None:
+        @callback
+        def _due(_now=None) -> None:
+            self._unsubs.pop(timer.id, None)
+            self._fire(timer)
+
+        self._unsubs[timer.id] = async_call_later(
+            self._hass, max(timer.due_ts - time.time(), 0), _due
+        )
+
+    def _drop(self, timer: CookTimer) -> None:
+        self._timers.remove(timer)
+        unsub = self._unsubs.pop(timer.id, None)
+        if unsub is not None:
+            unsub()
+
+    def _changed(self) -> None:
+        self._monitor._notify_entities()
+        self._hass.async_create_task(self._monitor.async_save())
+
+    @callback
+    def _fire(self, timer: CookTimer) -> None:
+        timer.fired_ts = time.time()
+        # Only a restart makes a timer late.  A reminder is still useful then;
+        # turning up a smoker hours after the fact may not be.
+        too_late = timer.fired_ts - timer.due_ts > TIMER_ACTION_GRACE
+        if timer.actions and too_late:
+            timer.action_failed = True
+        monitor = self._monitor
+        self._hass.bus.async_fire(
+            EVENT_TIMER_FINISHED,
+            {
+                "entry_id": monitor.entry.entry_id,
+                "timer_id": timer.id,
+                "description": timer.description,
+                "probe_index": timer.probe,
+                "cook_name": self._cook_name(timer),
+            },
+        )
+        self._changed()
+        self._hass.async_create_task(self._async_finish(timer, too_late))
+
+    async def _async_finish(self, timer: CookTimer, too_late: bool) -> None:
+        texts = self._monitor.texts
+        # The reminder goes out first: an action may take its time.
+        reminder = self._hass.async_create_task(
+            self._async_notify(
+                timer, texts("timer_action_skipped") if timer.actions and too_late else ""
+            )
+        )
+        if timer.actions and not too_late:
+            try:
+                await self._async_run_actions(timer)
+            except Exception as err:  # noqa: BLE001 — report whatever went wrong
+                _LOGGER.warning("Action of timer '%s' failed: %s", timer.description, err)
+                timer.action_failed = True
+                await reminder
+                await self._async_notify(timer, texts("timer_action_failed", error=str(err)))
+                self._changed()
+        await reminder
+
+    async def _async_run_actions(self, timer: CookTimer) -> None:
+        from homeassistant.core import Context
+        from homeassistant.helpers import config_validation as cv
+        from homeassistant.helpers.script import Script, async_validate_actions_config
+
+        # Home Assistant silently skips an unavailable entity, so look first.
+        missing = [
+            entity_id
+            for action in timer.actions
+            for entity_id in _entity_ids(action)
+            if (state := self._hass.states.get(entity_id)) is None
+            or state.state == "unavailable"
+        ]
+        sequence = await async_validate_actions_config(
+            self._hass, cv.SCRIPT_SCHEMA(deepcopy(timer.actions))
+        )
+        script = Script(self._hass, sequence, f"Timer {timer.description}", DOMAIN)
+        await script.async_run(
+            {
+                "description": timer.description,
+                "probe_index": timer.probe,
+                "cook_name": self._cook_name(timer),
+            },
+            Context(user_id=timer.user_id),
+        )
+        if missing:
+            raise HomeAssistantError(
+                self._monitor.texts("timer_entity_unavailable", entity=", ".join(missing))
+            )
+
+    # ── Notifying ────────────────────────────────────────────────────────
+
+    def _cook_name(self, timer: CookTimer) -> str:
+        if timer.probe is None:
+            return self._monitor.cook_name
+        return self._monitor.probe_name[timer.probe]
+
+    @staticmethod
+    def _notification_id(timer: CookTimer) -> str:
+        return f"probe_ability_timer_{timer.id}"
+
+    async def _async_notify(self, timer: CookTimer, problem: str) -> None:
+        """Home Assistant notification plus a push to each configured phone."""
+        monitor = self._monitor
+        parts = [monitor.texts("timer_finished")]
+        name = self._cook_name(timer)
+        if name not in (DEFAULT_COOK_NAME, "Custom"):
+            parts.append(name)
+        if timer.probe is not None:
+            parts.append(monitor.probe_label(timer.probe))
+        message = " · ".join(parts) + (f"\n{problem}" if problem else "")
+        tag = self._notification_id(timer)
+        calls = [(
+            "persistent_notification", "create",
+            {"title": timer.description, "message": message, "notification_id": tag},
+        )]
+        for service in timer_targets(monitor.entry.options):
+            if not self._hass.services.has_service("notify", service):
+                _LOGGER.warning("Timer reminder target notify.%s is not available", service)
+                continue
+            calls.append((
+                "notify", service,
+                {
+                    "title": timer.description,
+                    "message": message,
+                    "data": {
+                        "tag": tag,
+                        # Deliver at once, also to a phone that is dozing or in a Focus
+                        "ttl": 0,
+                        "priority": "high",
+                        "push": {"interruption-level": "time-sensitive"},
+                    },
+                },
+            ))
+        for domain, service, data in calls:
+            try:
+                await self._hass.services.async_call(domain, service, data, blocking=True)
+            except Exception:  # noqa: BLE001 — one dead phone must not stop the others
+                _LOGGER.warning("Timer reminder via %s.%s failed", domain, service, exc_info=True)

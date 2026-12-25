@@ -46,6 +46,19 @@ ATTR_COOK_NAME = "cook_name"
 SERVICE_START_COOK = "start_cook"
 SERVICE_STOP_COOK = "stop_cook"
 SERVICE_SET_TARGET = "set_target"
+SERVICE_ADD_TIMER = "add_timer"
+SERVICE_REMOVE_TIMER = "remove_timer"
+
+# Cook timers (timers.py)
+EVENT_TIMER_FINISHED = f"{DOMAIN}_timer_finished"
+MAX_TIMERS = 20
+MAX_TIMER_DESCRIPTION = 120
+# After a restart, a timer this many seconds overdue still reminds but no
+# longer runs its action.
+TIMER_ACTION_GRACE = 15 * 60
+
+# hass.data key of the CutLibrary (hass.data[DOMAIN] holds only monitors)
+DATA_CUTS = f"{DOMAIN}_cuts"
 
 # Defaults
 DEFAULT_TARGET_TEMP = 74.0
@@ -100,5 +113,8 @@ CONF_LIVE_ACTIVITY_TARGETS = "live_activity_targets"
 # Show the ambient (pit/oven) temperature in the Live Activity (entry.options)
 CONF_LIVE_ACTIVITY_AMBIENT = "live_activity_show_ambient"
 DEFAULT_LIVE_ACTIVITY_AMBIENT = True
+# Phones that get a push when a cook timer finishes (entry.options, same form
+# as the Live Activity targets, which are used until this is set).
+CONF_TIMER_TARGETS = "timer_targets"
 # Minimum Home Assistant core version for the iOS Live Activity token handshake
 LIVE_ACTIVITY_MIN_HA = (2026, 7)

@@ -261,6 +261,26 @@ A small button in the corner of the card (or of each probe tile in individual mo
 
 **Combined mode** follows the probe that sets the countdown — the slowest one (usually the coldest), the same rule the `time_remaining` sensor uses, ignoring probes that are finished, stale or still collecting data — so the forecast always matches the time remaining shown. When several probes are cooking, a line under the chart says which one it is following; it can switch if another probe becomes the slowest.
 
+### Timers
+
+**Add timer** at the bottom of the card sets a reminder with your own description, such as *After 1 hour: Flip the meat*. A timer added during a cook counts from now; one added before it starts counting when the cook starts. In individual mode a timer can belong to one probe or to the whole cook.
+
+A timer can also do something when it finishes: set a temperature or value (e.g. raise the smoker's setpoint after 2 hours), turn something on or off, or run a script, scene, automation or button. For anything else, use the [`add_timer`](#probe_abilityadd_timer) action, which accepts any list of Home Assistant actions.
+
+When a timer finishes:
+
+- the card shows it at the top until you press **Dismiss**,
+- Home Assistant shows a notification, and the phones chosen under **⋮ → Configure → Timer reminder devices** get a push (until you set that list, the Live Activity phones are used),
+- its action runs. If that fails, for example because the smoker is offline, the notification and the card say so.
+
+Stopping the cook, or one probe, removes its running timers without running their actions. Timers survive a Home Assistant restart. One that ended while Home Assistant was off still reminds you, but its action is skipped when it is more than 15 minutes late.
+
+### Your own meat cuts
+
+The pencil button next to the categories opens **Meat cuts**. Untick the cuts you don't use; a category with nothing ticked disappears from the card. **Add your own cut** adds one to the selected category with a name and one or more target temperatures. The list is stored in Home Assistant, so it is the same for every user, device and instance.
+
+Pick the built-in cut yours **cooks like** if there is one: the prediction model only knows the built-in cuts and uses that one. With *Not sure* it uses the category. The name you typed is never part of the shared dataset; a local export keeps it as `display_name`.
+
 ### Probe availability
 
 The card checks the probe sensors in real time — the ones configured in the integration, limited to the probes named in the card's `probe_sensors` if that is set — before showing the idle form:
@@ -378,6 +398,39 @@ Change the target temperature mid-cook without interrupting data collection.
 | `target_temp` | **Yes** | — | New target temperature in °C |
 | `probe_index` | No | — | Update only this probe: its number minus 1 (0–3). Omit to update all |
 | `entry_id` | No | — | Target a specific integration instance |
+
+### `probe_ability.add_timer`
+
+Add a reminder, optionally with actions (see [Timers](#timers)).
+
+| Parameter | Required | Default | Description |
+|---|---|---|---|
+| `duration` | **Yes** | — | How long, e.g. `"01:00:00"` or `{hours: 1}`. Counts from now while the cook runs, otherwise from its start |
+| `description` | No | `"Timer"` | What to do when it finishes |
+| `probe_index` | No | — | The probe it belongs to: its number minus 1 (0–3). Omit for the whole cook |
+| `actions` | No | — | Home Assistant actions to run when it finishes |
+| `entry_id` | No | — | Target a specific integration instance |
+
+```yaml
+action: probe_ability.add_timer
+data:
+  duration: "02:00:00"
+  description: Raise the heat
+  actions:
+    - action: climate.set_temperature
+      target:
+        entity_id: climate.smoker
+      data:
+        temperature: 135
+```
+
+### `probe_ability.remove_timer`
+
+Cancel a timer or dismiss a finished one. `timer_id` (required) is the `id` in the `timers` attribute of the `time_remaining` sensor; `entry_id` is optional.
+
+### Event: `probe_ability_timer_finished`
+
+Fired when a timer finishes, for use in automations. Data: `entry_id`, `timer_id`, `description`, `probe_index` (null for the whole cook) and `cook_name`.
 
 ---
 
@@ -615,6 +668,7 @@ Enable **Share anonymous cook data** in the config flow to automatically send co
 **What is never sent:**
 - Your Home Assistant URL
 - Any device or user identifiers
+- The names of [your own cuts](#your-own-meat-cuts) (the built-in cut or category is sent instead)
 - Incomplete cooks (only cooks where the probe reached the target temperature are shared)
 
 Shared rows carry the cook name, target, whether it was reached, ambient median, duration, the (downsampled) readings and — from v0.10.4 — the target history plus, when a rest was detected, the pull temperature and rest peak. Data is sent via an INSERT-only REST API secured with Row Level Security — anonymous clients can insert rows but cannot read, modify, or delete any data.
@@ -722,6 +776,13 @@ Test the graph view's websocket command (history thinning, forecast payload):
 
 ```bash
 python3 test_history_ws.py
+```
+
+Test the cook timers, and the custom and hidden cuts:
+
+```bash
+python3 test_timers.py
+python3 test_cuts.py
 ```
 
 ---

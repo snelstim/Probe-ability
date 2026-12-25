@@ -120,7 +120,12 @@ function t(key, vars) {
 // change what is shown.
 function _displayLabel(obj, level) {
   if (!obj) return "";
-  return _strings[_lang]?.[`preset_${level}.options.${obj.id}`] || obj.label;
+  return _strings[_lang]?.[`preset_${level}.options.${obj.id}`] || _esc(obj.label);
+}
+
+// Text the user typed (cut names, timer descriptions) for use in markup.
+function _esc(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 // ─── Preset data (loaded async from cook_presets.json) ───────────────────────
@@ -143,7 +148,8 @@ function _loadPresets() {
       fetch("/probe_ability/cook_presets.json")
         .then((r) => r.json())
         .then((d) => {
-          _presets = d;
+          _builtInPresets = d;
+          _mergeCuts();
           _presetsWaiters.forEach((fn) => fn(d));
           _presetsWaiters = [];
         })
@@ -153,6 +159,51 @@ function _loadPresets() {
           _presetsWaiters = [];
         });
     }
+  });
+}
+
+// ─── The user's own cuts and hidden cuts ─────────────────────────────────────
+//
+// Kept by the integration (cuts.py) so every browser shows the same list.  One
+// subscription per page delivers { hidden: ["beef/flank"], custom: [cut …] },
+// and _presets becomes the built-in presets with those applied: custom cuts
+// carry custom: true, hidden ones hidden: true (they stay in the data so a slot
+// or a running cook that already uses one keeps its name).
+
+let _builtInPresets = null;
+let _userCuts = { hidden: [], custom: [] };
+let _cutsConnection = null;          // the connection subscribed on
+const _cards = new Set();            // cards on the page, refreshed on a change
+const _cutListeners = new Set();     // open "Meat cuts" dialogs
+
+function _mergeCuts() {
+  if (!_builtInPresets) return;
+  const hidden = new Set(_userCuts.hidden || []);
+  _presets = {
+    ..._builtInPresets,
+    categories: _builtInPresets.categories.map((cat) => ({
+      ...cat,
+      cuts: [
+        ...cat.cuts,
+        ...(_userCuts.custom || []).filter((c) => c.category === cat.id).map((c) => ({ ...c, custom: true })),
+      ].map((c) => ({ ...c, hidden: hidden.has(`${cat.id}/${c.id}`) })),
+    })),
+  };
+}
+
+function _subscribeCuts(hass) {
+  const conn = hass?.connection;
+  if (!conn?.subscribeMessage || conn === _cutsConnection) return;
+  _cutsConnection = conn;
+  conn.subscribeMessage((msg) => {
+    _userCuts = msg;
+    _mergeCuts();
+    _cards.forEach((card) => card._refreshIdle());
+    _cutListeners.forEach((fn) => fn());
+  }, { type: "probe_ability/cuts/subscribe" }).catch((err) => {
+    // Integration not loaded (yet), or older than this card: built-in cuts only.
+    _cutsConnection = null;
+    console.warn("Probe-ability: could not load your meat cuts", err);
   });
 }
 
@@ -201,7 +252,9 @@ function _presetSelector(idSuffix, slotState, unit = "C") {
   const { category, cut, doneness } = slotState;
 
   // Step 1 — category pill buttons
+  // A category with every cut hidden is hidden too, unless it is in use here.
   const catBtns = _presets.categories
+    .filter((c) => c.id === category || c.cuts.some((x) => !x.hidden))
     .map((c) => {
       const sel = c.id === category;
       return `<button
@@ -215,7 +268,12 @@ function _presetSelector(idSuffix, slotState, unit = "C") {
       </button>`;
     })
     .join("");
-  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${catBtns}</div>`;
+  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${catBtns}
+    <button data-pa-action="cuts" title="${t("cuts_edit")}" aria-label="${t("cuts_edit")}"
+      style="padding:4px 8px;border-radius:20px;cursor:pointer;border:1px dashed var(--divider-color);
+             background:none;color:var(--secondary-text-color);">
+      <ha-icon icon="mdi:pencil" style="--mdc-icon-size:16px;"></ha-icon>
+    </button></div>`;
 
   if (!category) return html;
 
@@ -224,6 +282,7 @@ function _presetSelector(idSuffix, slotState, unit = "C") {
   if (!catObj) return html;
 
   const cutOpts = catObj.cuts
+    .filter((c) => !c.hidden || c.id === cut)
     .map((c) => `<option value="${c.id}"${c.id === cut ? " selected" : ""}>${_displayLabel(c, "cut")}</option>`)
     .join("");
   html += `<div style="margin-bottom:8px;">
@@ -317,6 +376,11 @@ function collectStatus(count, progress, waitingRise) {
   };
 }
 
+// A sensor that stays unusable this long has lost its signal.  Bluetooth
+// probes drop out for a few seconds in normal use; same grace as the
+// integration (_BLUETOOTH_GRACE_SECONDS).
+const SIGNAL_GRACE_MS = 60000;
+
 // Brand logo — inline SVG so it works without any extra file reference.
 // A unique clipPath id avoids collisions when multiple cards are on the same page.
 const LOGO_SVG = `<svg width="32" height="32" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
@@ -406,6 +470,16 @@ function etaFromMinutes(minutes) {
   return d.toLocaleTimeString(_locale, { hour: "2-digit", minute: "2-digit" });
 }
 
+// Time left on a timer: hours and minutes, seconds for the last minute.
+function _timerLeft(dueTs) {
+  const s = Math.max(0, Math.round(dueTs - Date.now() / 1000));
+  return s < 60 ? `${s}${t("seconds_short")}` : formatTime(Math.ceil(s / 60));
+}
+
+function _clock(ts) {
+  return new Date(ts * 1000).toLocaleTimeString(_locale, { hour: "2-digit", minute: "2-digit" });
+}
+
 function tempInput(id, value, unit = "C") {
   const min = unit === "F" ? 86 : 30;
   const max = unit === "F" ? 392 : 200;
@@ -427,6 +501,392 @@ function modeToggle(current) {
     </button>`;
   });
   return `<div id="cp-mode-toggle" style="display:flex;gap:8px;margin-bottom:16px;">${btns.join("")}</div>`;
+}
+
+// ─── Dialogs ──────────────────────────────────────────────────────────────────
+//
+// The timer and cuts forms are native <dialog>s on document.body, outside the
+// card: a running cook redraws the card with every reading, which would fight
+// with a form inside it.
+
+const _DIALOG_CSS = `
+  .pa-dialog { width:min(440px, calc(100vw - 24px)); max-height:calc(100dvh - 24px); box-sizing:border-box;
+    padding:0; border:none; border-radius:16px; overflow:hidden auto; font-size:16px; line-height:1.4;
+    font-family:var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif));
+    background:var(--card-background-color, #fff); color:var(--primary-text-color, #212121); }
+  .pa-dialog::backdrop { background:rgba(0,0,0,0.5); }
+  .pa-dialog form { padding:20px; display:flex; flex-direction:column; gap:14px; }
+  .pa-dialog h2 { margin:0; font-size:1.2em; font-weight:500; overflow-wrap:anywhere; }
+  .pa-dialog label.pa-field { display:block; font-size:0.85em; color:var(--secondary-text-color); }
+  .pa-dialog label.pa-field > input, .pa-dialog label.pa-field > select { display:block; margin-top:4px; }
+  .pa-dialog input:not([type=checkbox]), .pa-dialog select { width:100%; box-sizing:border-box; padding:10px 12px;
+    border:1px solid var(--divider-color); border-radius:8px; font:inherit; font-size:16px;
+    background:var(--card-background-color); color:var(--primary-text-color); }
+  .pa-dialog input[type=checkbox] { width:20px; height:20px; margin:0; flex-shrink:0; accent-color:var(--primary-color); }
+  .pa-dialog button { font:inherit; font-size:0.9em; cursor:pointer; padding:10px 16px; border-radius:8px;
+    border:1px solid var(--divider-color); background:none; color:var(--primary-text-color); }
+  .pa-dialog button.pa-primary { border-color:var(--primary-color); background:var(--primary-color);
+    color:var(--text-primary-color); font-weight:500; }
+  .pa-dialog button.pa-icon { padding:8px; border:none; color:var(--secondary-text-color); line-height:0; }
+  .pa-dialog button:disabled { opacity:0.5; }
+  .pa-dialog .pa-row { display:flex; gap:10px; align-items:center; }
+  .pa-dialog .pa-row > .pa-field { flex:1; min-width:0; }
+  .pa-dialog .pa-hint { font-size:0.8em; color:var(--secondary-text-color); }
+  .pa-dialog .pa-error { font-size:0.85em; color:var(--error-color); }
+  .pa-dialog .pa-error:empty { display:none; }
+  .pa-dialog .pa-end { display:flex; justify-content:flex-end; gap:8px; }
+  .pa-dialog .pa-pills { display:flex; flex-wrap:wrap; gap:6px; }
+  .pa-dialog .pa-pills button { padding:6px 10px; border-radius:20px; font-size:0.82em; }
+  .pa-dialog .pa-temps { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+`;
+
+// Theme variables the dialog needs, copied from the card: a theme set on one
+// dashboard view does not reach document.body.
+const _THEME_VARS = [
+  "--card-background-color", "--primary-text-color", "--secondary-text-color", "--divider-color",
+  "--primary-color", "--text-primary-color", "--error-color",
+];
+
+function _openDialog(card) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "pa-dialog";
+  const theme = getComputedStyle(card);
+  for (const name of _THEME_VARS) {
+    const value = theme.getPropertyValue(name).trim();
+    if (value) dialog.style.setProperty(name, value);
+  }
+  dialog.style.colorScheme = card._hass.themes?.darkMode ? "dark" : "light";
+  dialog.innerHTML = `<style>${_DIALOG_CSS}</style><form novalidate></form>`;
+  dialog.addEventListener("close", () => dialog.remove());
+  // Home Assistant has single-key shortcuts on window.
+  dialog.addEventListener("keydown", (e) => e.stopPropagation());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+const _errorText = (err) => t("failed", { error: err?.message || err?.code || String(err) });
+
+// ── Add timer ──
+
+// What the "Then also" choices offer.  Anything else can be done with the
+// probe_ability.add_timer action, which takes any list of actions.
+const _TIMER_ACTIONS = {
+  set: ["climate", "number", "input_number"],
+  on:  ["switch", "input_boolean", "light", "fan", "climate", "siren"],
+  off: ["switch", "input_boolean", "light", "fan", "climate", "siren"],
+  run: ["script", "scene", "automation", "button", "input_button"],
+};
+
+// Unit of the value an entity is set to: climate uses the system's unit.
+function _valueUnit(hass, state) {
+  if (state.entity_id?.startsWith("climate.")) return hass.config?.unit_system?.temperature || "°C";
+  const unit = state.attributes.unit_of_measurement;
+  return unit ? (unit.startsWith("°") || unit === "%" ? unit : ` ${unit}`) : "";
+}
+
+// Lowest, highest and step value an entity accepts.
+function _valueRange(state) {
+  const a = state?.attributes || {};
+  const num = (...vals) => vals.map(Number).find((v) => !isNaN(v));
+  return {
+    min: num(a.min_temp ?? NaN, a.min ?? NaN),
+    max: num(a.max_temp ?? NaN, a.max ?? NaN),
+    step: num(a.target_temp_step ?? NaN, a.step ?? NaN),
+  };
+}
+
+function _timerActionConfig(kind, entityId, value) {
+  const domain = entityId.split(".")[0];
+  const target = { entity_id: entityId };
+  if (kind === "set") {
+    return domain === "climate"
+      ? { action: "climate.set_temperature", target, data: { temperature: value } }
+      : { action: `${domain}.set_value`, target, data: { value } };
+  }
+  if (kind === "run") {
+    const verb = { automation: "trigger", button: "press", input_button: "press" }[domain] || "turn_on";
+    return { action: `${domain}.${verb}`, target };
+  }
+  return { action: `homeassistant.turn_${kind}`, target };
+}
+
+function openTimerDialog(card) {
+  const hass = card._hass;
+  const attrs = hass.states[card._config.entity]?.attributes || {};
+  const count = attrs.probe_count || 1;
+  const slots = card._slotSensors(count, card._entityProbeIndex(attrs)).map(({ idx }) => idx);
+  const mode = attrs.active ? attrs.probe_mode : card._probeMode;
+  const perProbe = mode === "individual" && slots.length > 1;
+
+  const dialog = _openDialog(card);
+  const form = dialog.querySelector("form");
+  form.innerHTML = `
+    <h2>${t("timer_new")}</h2>
+    <label class="pa-field">${t("timer_what")}
+      <input name="description" maxlength="120" autocomplete="off" placeholder="${t("timer_what_hint")}">
+    </label>
+    <div>
+      <div class="pa-row">
+        <label class="pa-field">${t("timer_after")} (${t("timer_hours")})
+          <input name="hours" type="number" inputmode="numeric" min="0" max="99" step="1" value="1"></label>
+        <label class="pa-field">${t("timer_minutes")}
+          <input name="minutes" type="number" inputmode="numeric" min="0" max="59" step="1" value="0"></label>
+      </div>
+      <div class="pa-hint" data-when style="margin-top:4px;"></div>
+    </div>
+    ${perProbe ? `<label class="pa-field">${t("timer_for")}
+      <select name="probe">
+        <option value="">${t("timer_whole_cook")}</option>
+        ${slots.map((i) => `<option value="${i}">${card._probeName(i)}</option>`).join("")}
+      </select></label>` : ""}
+    <label class="pa-field">${t("timer_then")}
+      <select name="then">
+        <option value="">${t("timer_then_none")}</option>
+        <option value="set">${t("timer_then_set")}</option>
+        <option value="on">${t("timer_then_on")}</option>
+        <option value="off">${t("timer_then_off")}</option>
+        <option value="run">${t("timer_then_run")}</option>
+      </select></label>
+    <div data-target></div>
+    <div data-value></div>
+    <div class="pa-error" role="alert"></div>
+    <div class="pa-end">
+      <button type="button" data-close>${t("cancel")}</button>
+      <button type="submit" class="pa-primary">${t("timer_add")}</button>
+    </div>`;
+  const field = (name) => form.elements.namedItem(name);
+  const error = form.querySelector(".pa-error");
+  const entityState = () => hass.states[field("entity")?.value];
+
+  // Same rule as the integration (CookTimers._cooking).
+  const showWhen = () => {
+    const live = card._hass.states[card._config.entity]?.attributes || {};
+    const probe = field("probe")?.value;
+    const running = probe && live.probe_mode === "individual"
+      ? live.probe_active?.[Number(probe)]
+      : (live.probe_active || []).some(Boolean);
+    form.querySelector("[data-when]").textContent = running ? t("timer_from_now") : t("timer_from_start");
+  };
+  const showValue = () => {
+    const state = field("then").value === "set" ? entityState() : null;
+    const box = form.querySelector("[data-value]");
+    if (!state) { box.innerHTML = ""; return; }
+    const { step } = _valueRange(state);
+    const current = state.entity_id.startsWith("climate.") ? state.attributes.temperature : parseFloat(state.state);
+    const unit = _valueUnit(hass, state).trim();
+    box.innerHTML = `<label class="pa-field">${t("timer_value")}${unit ? ` (${_esc(unit)})` : ""}
+      <input name="value" type="number" inputmode="decimal" step="${step || "any"}"
+             value="${current == null || isNaN(current) ? "" : current}"></label>`;
+  };
+  const showTarget = () => {
+    const domains = _TIMER_ACTIONS[field("then").value];
+    const box = form.querySelector("[data-target]");
+    if (!domains) {
+      box.innerHTML = "";
+    } else {
+      const name = (s) => s.attributes.friendly_name || s.entity_id;
+      const options = Object.values(hass.states)
+        .filter((s) => domains.includes(s.entity_id.split(".")[0]))
+        .sort((a, b) => name(a).localeCompare(name(b), _locale));
+      box.innerHTML = options.length
+        ? `<label class="pa-field">${t("timer_entity")}
+            <select name="entity"><option value="">${t("timer_select_entity")}</option>
+            ${options.map((s) => `<option value="${s.entity_id}">${_esc(name(s))}</option>`).join("")}
+            </select></label>`
+        : `<div class="pa-hint">${t("timer_no_entities")}</div>`;
+    }
+    showValue();
+  };
+  showWhen();
+  form.addEventListener("change", (e) => {
+    if (e.target.name === "then") showTarget();
+    if (e.target.name === "entity") showValue();
+    if (e.target.name === "probe") showWhen();
+  });
+  form.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fail = (message, name) => { error.textContent = message; field(name)?.focus(); };
+    const hours = Number(field("hours").value), minutes = Number(field("minutes").value);
+    const seconds = Math.round((hours * 60 + minutes) * 60);
+    if (!(hours >= 0 && minutes >= 0 && seconds > 0)) return fail(t("timer_err_duration"), "hours");
+    const data = { duration: { seconds }, description: field("description").value.trim() };
+    if (field("probe")?.value) data.probe_index = Number(field("probe").value);
+    const kind = field("then").value;
+    if (kind) {
+      const state = entityState();
+      if (!state) return fail(t("timer_err_entity"), "entity");
+      let value;
+      if (kind === "set") {
+        value = parseFloat(field("value").value);
+        const { min = -Infinity, max = Infinity } = _valueRange(state);
+        if (isNaN(value) || value < min || value > max) {
+          return fail(t("timer_err_value", { min, max }), "value");
+        }
+      }
+      data.actions = [_timerActionConfig(kind, state.entity_id, value)];
+    }
+    const entryId = card._entryId();
+    if (entryId) data.entry_id = entryId;
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    try {
+      await card._hass.callService("probe_ability", "add_timer", data);
+      dialog.close();
+    } catch (err) {
+      error.textContent = _errorText(err);
+      submit.disabled = false;
+    }
+  });
+}
+
+// ── Meat cuts ──
+
+function openCutsDialog(card) {
+  if (!_presets) return;
+  const unit = card._tempUnit || "C";
+  let category = _presets.categories[0].id;
+  let editing = null;   // null = the list, {} = a new cut, else the cut being edited
+
+  const dialog = _openDialog(card);
+  const form = dialog.querySelector("form");
+  const cat = () => _presets.categories.find((c) => c.id === category);
+  const send = (msg) => card._hass.callWS(msg);
+  const showError = (err) => {
+    const known = ["name", "exists", "temp", "not_found", "too_many"].includes(err?.code);
+    form.querySelector(".pa-error").textContent = known
+      ? t(`cut_err_${err.code}`, { min: _toDisp(30, unit), max: _toDisp(200, unit) })
+      : _errorText(err);
+  };
+
+  const list = () => {
+    form.innerHTML = `
+      <h2>${t("cuts_title")}</h2>
+      <div class="pa-hint">${t("cuts_hint")}</div>
+      <div class="pa-pills">${_presets.categories.map((c) => `
+        <button type="button" data-cat="${c.id}" aria-pressed="${c.id === category}"
+          class="${c.id === category ? "pa-primary" : ""}">${c.icon} ${_displayLabel(c, "category")}</button>`).join("")}
+      </div>
+      <div>${cat().cuts.map((c) => {
+        const name = _displayLabel(c, "cut");
+        return `
+        <div class="pa-row" style="min-height:40px;">
+          <label class="pa-row" style="flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere;">
+            <input type="checkbox" data-show="${c.id}"${c.hidden ? "" : " checked"}>${name}</label>
+          ${c.custom ? `
+          <button type="button" class="pa-icon" data-edit="${c.id}" title="${t("cut_edit", { name })}"
+            aria-label="${t("cut_edit", { name })}"><ha-icon icon="mdi:pencil"></ha-icon></button>
+          <button type="button" class="pa-icon" data-delete="${c.id}" title="${t("cut_delete", { name })}"
+            aria-label="${t("cut_delete", { name })}"><ha-icon icon="mdi:delete-outline"></ha-icon></button>` : ""}
+        </div>`;
+      }).join("")}</div>
+      <div class="pa-error" role="alert"></div>
+      <div class="pa-end" style="justify-content:space-between;">
+        <button type="button" data-new>＋ ${t("cut_new")}</button>
+        <button type="button" class="pa-primary" data-close>${t("close")}</button>
+      </div>`;
+  };
+
+  const edit = () => {
+    const temps = Object.fromEntries((editing.doneness || []).map((d) => [d.id, d.temp]));
+    // Bread is only ever "baked", meat never is.
+    const levels = new Map();
+    const typical = {};
+    for (const c of _builtInPresets.categories) {
+      if ((c.id === "bread") !== (category === "bread")) continue;
+      for (const cut of c.cuts) for (const d of cut.doneness) {
+        levels.set(d.id, d);
+        if (typical[d.id] == null || c.id === category) typical[d.id] = d.temp;
+      }
+    }
+    const builtIn = _builtInPresets.categories.find((c) => c.id === category).cuts;
+    form.innerHTML = `
+      <h2>${editing.id ? t("cut_edit", { name: _esc(editing.label) }) : t("cut_new")} · ${cat().icon} ${_displayLabel(cat(), "category")}</h2>
+      <label class="pa-field">${t("cut_name")}
+        <input name="label" maxlength="40" autocomplete="off" placeholder="${t("cut_name_hint")}" value="${_esc(editing.label)}"></label>
+      <div>
+        <label class="pa-field">${t("cut_like")}
+          <select name="like"><option value="">${t("cut_like_none")}</option>
+          ${builtIn.map((c) => `<option value="${c.id}"${c.id === editing.like ? " selected" : ""}>${_displayLabel(c, "cut")}</option>`).join("")}
+          </select></label>
+        <div class="pa-hint" style="margin-top:4px;">${t("cut_like_hint")}</div>
+      </div>
+      <div>
+        <div class="pa-hint" style="margin-bottom:8px;">${t("cut_temps", { unit: _unitLabel(unit) })}</div>
+        <div class="pa-temps">${[...levels.values()].map((d) => `
+          <label class="pa-field">${_displayLabel(d, "doneness")}
+            <input type="number" inputmode="decimal" step="any" data-doneness="${d.id}"
+              placeholder="${_toDisp(typical[d.id], unit)}" value="${temps[d.id] != null ? _toDisp(temps[d.id], unit) : ""}"></label>`).join("")}
+        </div>
+      </div>
+      <div class="pa-error" role="alert"></div>
+      <div class="pa-end">
+        <button type="button" data-back>${t("cancel")}</button>
+        <button type="submit" class="pa-primary">${t("save")}</button>
+      </div>`;
+    form.elements.namedItem("label").focus();
+  };
+
+  form.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const d = btn.dataset;
+    const own = (id) => cat().cuts.find((c) => c.id === id);
+    if ("close" in d) dialog.close();
+    else if ("back" in d) { editing = null; list(); }
+    else if ("new" in d) { editing = {}; edit(); }
+    else if (d.cat) { category = d.cat; list(); }
+    else if (d.edit) { editing = own(d.edit) || {}; edit(); }
+    else if (d.delete) {
+      if (!confirm(t("cut_delete_confirm", { name: own(d.delete)?.label }))) return;
+      try { await send({ type: "probe_ability/cuts/delete", cut: d.delete }); } catch (err) { showError(err); }
+    }
+  });
+  form.addEventListener("change", async (e) => {
+    const cut = e.target.dataset.show;
+    if (!cut) return;
+    try {
+      await send({ type: "probe_ability/cuts/hide", category, cut, hidden: !e.target.checked });
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showError(err);
+    }
+  });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    const doneness = [...form.querySelectorAll("[data-doneness]")]
+      .filter((el) => el.value.trim() !== "" || el.validity.badInput)
+      .map((el) => ({ id: el.dataset.doneness, temp: _fromDisp(parseFloat(el.value), unit) }));
+    try {
+      await send({
+        type: "probe_ability/cuts/save",
+        cut: {
+          ...(editing.id ? { id: editing.id } : {}),
+          category,
+          label: form.elements.namedItem("label").value,
+          like: form.elements.namedItem("like").value || null,
+          doneness,
+        },
+      });
+      editing = null;
+      list();
+    } catch (err) { showError(err); }
+  });
+
+  // The list follows every change, also one made elsewhere; a form being
+  // filled in is left alone.
+  const refresh = () => {
+    if (editing) return;
+    const focused = document.activeElement?.dataset?.show;
+    list();
+    if (focused) form.querySelector(`[data-show="${focused}"]`)?.focus();
+  };
+  _cutListeners.add(refresh);
+  dialog.addEventListener("close", () => _cutListeners.delete(refresh));
+  list();
 }
 
 // ─── Main card ────────────────────────────────────────────────────────────────
@@ -495,6 +955,7 @@ class CookPredictorCard extends HTMLElement {
   set hass(hass) {
     const prev = this._hass;
     this._hass = hass;
+    _subscribeCuts(hass);
 
     // Never rebuild the card while the user is interacting with a form control
     // (category/cut/doneness dropdown or the temp input) — a re-render would
@@ -520,7 +981,9 @@ class CookPredictorCard extends HTMLElement {
       const pa = ps?.attributes || {};
       const helpersOrSensorsChanged =
         this._targetHelpersChanged(prev, hass) || this._probeAvailabilityChanged(prev, hass) ||
-        prev.language !== hass.language;
+        prev.language !== hass.language ||
+        this._signalState(na, hass).key !== (this._signalKey || "") ||
+        JSON.stringify(pa.timers) !== JSON.stringify(na.timers);
       if (isIdle) {
         // During idle the form is driven entirely by local state, not HA
         // state; of the entity only active and the slot count matter.
@@ -757,6 +1220,170 @@ class CookPredictorCard extends HTMLElement {
   // True if the ambient sensor is available (or not configured in card config).
   _ambientOk() {
     return !this._ambientSensor || this._sensorOk(this._ambientSensor);
+  }
+
+  // Which running probes have stopped delivering readings: { lost, ambient,
+  // waitMs, key }.  lost is a Set of probe indices whose sensor (or the
+  // ambient sensor, without which nothing is recorded) has been unusable for
+  // SIGNAL_GRACE_MS; waitMs is how long until the next one still inside the
+  // grace period runs out (null when none is).
+  _signalState(attrs, hass = this._hass) {
+    const lost = new Set();
+    let ambient = false, waitMs = null;
+    const active = attrs?.active ? attrs.probe_active || [] : [];
+    // True once sensor `id` has been unusable for the grace period.
+    const gone = (id, zeroIsBad) => {
+      if (!id) return false;
+      const s = hass?.states[id];
+      const v = s ? parseFloat(s.state) : NaN;
+      if (!isNaN(v) && !(zeroIsBad && v === 0)) return false;
+      const left = s ? SIGNAL_GRACE_MS - (Date.now() - Date.parse(s.last_changed)) : 0;
+      if (left > 0) {
+        waitMs = waitMs == null ? left : Math.min(waitMs, left);
+        return false;
+      }
+      return true;
+    };
+    if (active.some(Boolean)) {
+      ambient = gone(attrs.ambient_sensor, false);
+      active.forEach((on, i) => {
+        // A disconnected probe may report a steady 0 instead of unavailable.
+        if (on && (gone(attrs.probe_sensors?.[i], true) || ambient)) lost.add(i);
+      });
+    }
+    return { lost, ambient, waitMs, key: lost.size ? `${[...lost].join(",")}|${ambient}` : "" };
+  }
+
+  // Home Assistant need not send anything when a grace period runs out, so
+  // look again then.
+  _scheduleSignalCheck(waitMs) {
+    clearTimeout(this._signalTimer);
+    if (waitMs == null) return;
+    this._signalTimer = setTimeout(() => {
+      if (!this.isConnected || this._confirmPending || this._formControlFocused()) return;
+      this._saveIdleFormState();
+      this._render();
+    }, waitMs + 500);
+  }
+
+  // Warning boxes for the lost probes in `indices`; one box for the ambient
+  // sensor when that is what stopped the readings.
+  _signalBanners(attrs, signal, indices) {
+    const hit = indices.filter((i) => signal.lost.has(i));
+    if (!hit.length) return "";
+    const box = (title, ts) => {
+      const last = ts
+        ? `${t("last_reading", { time: new Date(ts * 1000).toLocaleTimeString(_locale, { hour: "2-digit", minute: "2-digit" }) })} · `
+        : "";
+      return `
+        <div class="cp-no-signal" role="alert"
+             style="display:flex;align-items:center;gap:10px;padding:8px 10px;margin:8px 0;
+                    background:rgba(var(--rgb-error-color,244,67,54),0.12);
+                    border:2px solid var(--error-color);border-radius:10px;">
+          <ha-icon icon="mdi:thermometer-off" style="color:var(--error-color);--mdc-icon-size:26px;flex-shrink:0;"></ha-icon>
+          <div>
+            <div style="font-size:0.85em;font-weight:700;color:var(--error-color);">${title}</div>
+            <div style="font-size:0.76em;color:var(--secondary-text-color);margin-top:1px;">${last}${t("no_signal_detail")}</div>
+          </div>
+        </div>`;
+    };
+    const lastTs = (i) => attrs.probe_last_reading_ts?.[i] || null;
+    if (signal.ambient) {
+      const known = hit.map(lastTs).filter(Boolean);
+      return box(t("no_signal_ambient"), known.length ? Math.max(...known) : null);
+    }
+    return hit.map((i) => box(t("no_signal_probe", { name: this._probeName(i) }), lastTs(i))).join("");
+  }
+
+  // ── Timers ────────────────────────────────────────────────────────────
+
+  // The instance's timers this card shows: those of the whole cook and of the
+  // probes on it.
+  _timers(attrs) {
+    if (!Array.isArray(attrs.timers)) return [];
+    const count = attrs.probe_count || this._cachedProbeCount || 1;
+    const shown = new Set(this._slotSensors(count, this._entityProbeIndex(attrs)).map(({ idx }) => idx));
+    return attrs.timers.filter((x) => x.probe == null || shown.has(x.probe));
+  }
+
+  // One line saying what a timer's action does, "" without one.
+  _timerAction(action) {
+    if (!action) return "";
+    const state = action.entity_id && this._hass.states[action.entity_id];
+    if (!state) return t("timer_action_other");
+    const name = _esc(state.attributes.friendly_name || action.entity_id);
+    const service = action.action || "";
+    if (/\.(set_temperature|set_value)$/.test(service) && action.value != null) {
+      return t("timer_action_set", { name, value: _esc(`${action.value}${_valueUnit(this._hass, state)}`) });
+    }
+    if (/^(script|scene)\.|^automation\.trigger$|\.press$/.test(service)) return t("timer_action_run", { name });
+    if (service.endsWith(".turn_on")) return t("timer_action_on", { name });
+    if (service.endsWith(".turn_off")) return t("timer_action_off", { name });
+    return t("timer_action_other");
+  }
+
+  // Finished timers, at the top of the card until dismissed.
+  _timerAlerts(attrs) {
+    return this._timers(attrs).filter((x) => x.finished).map((x) => {
+      const probe = x.probe != null ? ` · ${this._probeName(x.probe)}` : "";
+      return `
+        <div role="alert" style="display:flex;align-items:center;gap:10px;padding:10px 12px;margin:0 0 12px;
+                    background:rgba(var(--rgb-primary-color,3,169,244),0.12);
+                    border:2px solid var(--primary-color);border-radius:10px;">
+          <ha-icon icon="mdi:bell-ring" style="color:var(--primary-color);--mdc-icon-size:26px;flex-shrink:0;"></ha-icon>
+          <div style="flex:1;min-width:0;overflow-wrap:anywhere;">
+            <div style="font-size:1em;font-weight:700;">${_esc(x.description)}</div>
+            <div style="font-size:0.78em;color:var(--secondary-text-color);margin-top:1px;">${t("timer_due", { time: _clock(x.due_ts) })}${probe}</div>
+            ${x.action_failed ? `<div style="font-size:0.78em;color:var(--error-color);margin-top:1px;">${t("timer_action_failed")}</div>` : ""}
+          </div>
+          <button data-pa-action="timer-remove" data-timer-id="${_esc(x.id)}"
+            style="padding:8px 12px;background:var(--primary-color);color:var(--text-primary-color);border:none;
+                   border-radius:8px;font-size:0.85em;font-weight:500;cursor:pointer;flex-shrink:0;">${t("dismiss")}</button>
+        </div>`;
+    }).join("");
+  }
+
+  // Running and planned timers plus the "Add timer" button, at the bottom.
+  _timersSection(attrs) {
+    if (!Array.isArray(attrs.timers)) return "";   // integration older than the card
+    const rows = this._timers(attrs).filter((x) => !x.finished)
+      .sort((a, b) => (a.due_ts ?? Infinity) - (b.due_ts ?? Infinity) || a.delay_s - b.delay_s)
+      .map((x) => {
+        const detail = [
+          x.probe != null ? this._probeName(x.probe) : "",
+          x.due_ts ? t("timer_at", { time: _clock(x.due_ts) }) : "",
+          this._timerAction(x.action),
+        ].filter(Boolean).join(" · ");
+        const time = x.due_ts
+          ? `<span data-timer-due="${x.due_ts}">${_timerLeft(x.due_ts)}</span>`
+          : t("timer_planned", { time: formatTime(x.delay_s / 60) });
+        return `
+          <div style="display:flex;align-items:center;gap:8px;padding:6px 0;">
+            <div style="flex:1;min-width:0;overflow-wrap:anywhere;">
+              <div style="font-size:0.9em;">${_esc(x.description)}</div>
+              ${detail ? `<div style="font-size:0.75em;color:var(--secondary-text-color);">${detail}</div>` : ""}
+            </div>
+            <div style="font-size:${x.due_ts ? "0.95em;font-weight:600" : "0.78em;color:var(--secondary-text-color)"};
+                        text-align:right;font-variant-numeric:tabular-nums;">${time}</div>
+            <button data-pa-action="timer-remove" data-timer-id="${_esc(x.id)}"
+              title="${t("timer_remove")}" aria-label="${t("timer_remove")}"
+              style="padding:6px;background:none;border:none;cursor:pointer;color:var(--secondary-text-color);flex-shrink:0;">
+              <ha-icon icon="mdi:close" style="--mdc-icon-size:18px;"></ha-icon>
+            </button>
+          </div>`;
+      }).join("");
+    return `
+      <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--divider-color);">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:0.85em;font-weight:600;color:var(--secondary-text-color);">${t("timers")}</span>
+          <button data-pa-action="timer-add"
+            style="display:flex;align-items:center;gap:4px;padding:6px 4px;background:none;border:none;
+                   color:var(--primary-color);font-size:0.85em;font-weight:500;cursor:pointer;">
+            <ha-icon icon="mdi:timer-plus-outline" style="--mdc-icon-size:18px;"></ha-icon>${t("timer_add")}
+          </button>
+        </div>
+        ${rows}
+      </div>`;
   }
 
   // The probe slots this card shows, each with the sensor whose state decides
@@ -1018,6 +1645,10 @@ class CookPredictorCard extends HTMLElement {
       catch (e) { this._configuredSensors = null; }
     }
 
+    this._signal = this._signalState(attrs);
+    this._signalKey = this._signal.key;
+    this._scheduleSignalCheck(this._signal.waitMs);
+
     if (!isActive) {
       this._renderIdle(attrs);
     } else if (probeMode === "individual") {
@@ -1058,7 +1689,7 @@ class CookPredictorCard extends HTMLElement {
 
     // Only one probe available → single-probe form, no mode toggle
     if (available.length === 1) {
-      this._renderIdleSingleProbe(available[0]);
+      this._renderIdleSingleProbe(available[0], attrs);
       return;
     }
 
@@ -1080,6 +1711,7 @@ class CookPredictorCard extends HTMLElement {
 
           ${modeToggle(probeMode)}
           ${probeContent}
+          ${this._timersSection(attrs)}
         </div>
       </ha-card>`;
 
@@ -1124,7 +1756,7 @@ class CookPredictorCard extends HTMLElement {
       </ha-card>`;
   }
 
-  _renderIdleSingleProbe(probeIndex) {
+  _renderIdleSingleProbe(probeIndex, attrs) {
     const slotKey = `sp-${probeIndex}`;
     const state = this._slotState(slotKey);
     const unit = this._tempUnit || "C";
@@ -1150,6 +1782,7 @@ class CookPredictorCard extends HTMLElement {
               ${t("start_cook")}
             </button>
           </div>
+          ${this._timersSection(attrs)}
         </div>
       </ha-card>`;
 
@@ -1246,6 +1879,17 @@ class CookPredictorCard extends HTMLElement {
     const fmt = (v) => `${_toDisp(v, unit)}${_unitLabel(unit)}`;
     const cur = pd.currentTemp != null ? fmt(pd.currentTemp) : "—";
 
+    if (pd.lost) {
+      const ts = pd.lastReadingTs;
+      return {
+        primary: t("no_signal"),
+        primaryColor: "var(--error-color)",
+        secondary: ts
+          ? t("last_reading", { time: new Date(ts * 1000).toLocaleTimeString(_locale, { hour: "2-digit", minute: "2-digit" }) })
+          : cur,
+        secondaryColor: "var(--error-color)",
+      };
+    }
     if (pd.phase === "collecting") {
       // Same status as the open tile.
       const st = collectStatus(pd.readingsCount || 0, pd.collectProgress, pd.collectWaitingRise);
@@ -1423,7 +2067,50 @@ class CookPredictorCard extends HTMLElement {
     this._fitTimer = setTimeout(() => this._fitGraphs(), ms);
   }
 
+  connectedCallback() {
+    _cards.add(this);
+    if (!this._clicksWired) {
+      this._clicksWired = true;
+      this.addEventListener("click", (e) => this._onAction(e));
+    }
+    clearInterval(this._timerTick);
+    this._timerTick = setInterval(() => {
+      this.querySelectorAll("[data-timer-due]").forEach((el) => {
+        const left = _timerLeft(parseFloat(el.dataset.timerDue));
+        if (el.textContent !== left) el.textContent = left;
+      });
+    }, 1000);
+  }
+
+  // Buttons marked data-pa-action, wherever they are and however often the
+  // markup around them is rebuilt.
+  _onAction(e) {
+    const btn = e.target.closest?.("[data-pa-action]");
+    if (!btn || !this.contains(btn)) return;
+    if (btn.dataset.paAction === "cuts") openCutsDialog(this);
+    if (btn.dataset.paAction === "timer-add") openTimerDialog(this);
+    if (btn.dataset.paAction === "timer-remove") {
+      btn.disabled = true;
+      const entryId = this._entryId();
+      // Home Assistant shows a toast when a service call fails.
+      Promise.resolve(this._hass.callService("probe_ability", "remove_timer", {
+        timer_id: btn.dataset.timerId,
+        ...(entryId ? { entry_id: entryId } : {}),
+      })).catch(() => {}).finally(() => { btn.disabled = false; });
+    }
+  }
+
+  // The list of cuts changed: redraw the setup forms, unless in use.
+  _refreshIdle() {
+    if (!this._hass || this._confirmPending || this._formControlFocused()) return;
+    this._saveIdleFormState();
+    this._render();
+  }
+
   disconnectedCallback() {
+    _cards.delete(this);
+    clearInterval(this._timerTick);
+    clearTimeout(this._signalTimer);
     this._ro?.disconnect();
     this._ro = this._roEl = null;
     if (this._fitTimer) clearTimeout(this._fitTimer);
@@ -1461,7 +2148,8 @@ class CookPredictorCard extends HTMLElement {
     const line = (pts) => pts.map(([x, y], k) => `${k ? "L" : "M"}${num(x)} ${num(y)}`).join(" ");
     const clock = (ts) => new Date(ts * 1000).toLocaleTimeString(_locale, { hour: "2-digit", minute: "2-digit" });
 
-    const fc = g.forecast || null;
+    // Without a signal the forecast and ETA are old news: history only.
+    const fc = o.lost ? null : g.forecast || null;
     const t0 = g.start_ts ?? rd[0][0];
     const tNow = rd[rd.length - 1][0];
     const tEnd = Math.max(fc ? fc.band[fc.band.length - 1][0] : 0, tNow + Math.max(300, (tNow - t0) * 0.08));
@@ -1587,7 +2275,9 @@ class CookPredictorCard extends HTMLElement {
     const caption = o.caption && g.probe != null
       ? `<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:0.72em;color:var(--secondary-text-color);">${t("graph_slowest", { name: this._probeName(g.probe) })}</span>`
       : "<span></span>";
-    const summary = o.timeRemaining
+    const summary = o.lost
+      ? `<div style="text-align:center;margin-top:4px;font-size:0.85em;color:var(--error-color);">${t("no_signal")}</div>`
+      : o.timeRemaining
       ? `<div style="text-align:center;margin-top:4px;font-size:${compact ? "0.85em" : "0.95em"};">
            <strong style="font-size:1.15em;">${formatTime(o.timeRemaining)}</strong>
            <span style="color:var(--secondary-text-color);">${t("remaining")}${doneAt ? ` · ${t("done_at", { eta: doneAt })}` : ""}</span>
@@ -1635,7 +2325,7 @@ class CookPredictorCard extends HTMLElement {
       ? `<ha-icon icon="${opts.icon}" style="--mdc-icon-size:16px;vertical-align:middle;margin-left:4px;"></ha-icon>`
       : "";
     const subtitle = !expanded && opts.subtitle
-      ? `<span style="font-weight:400;color:var(--secondary-text-color);"> · ${opts.subtitle}</span>`
+      ? `<span style="font-weight:400;color:var(--secondary-text-color);"> · ${_esc(opts.subtitle)}</span>`
       : "";
     const sm = opts.summary || {};
     const right = expanded
@@ -1931,6 +2621,7 @@ class CookPredictorCard extends HTMLElement {
                          padding:2px 8px;border-radius:10px;">${t(`mode_${probeMode}`)}</span>
           </div>
 
+          ${this._timerAlerts(attrs)}
           <div style="text-align:center;padding:16px 0;">
             <ha-icon icon="mdi:timer-sand" style="color:var(--secondary-text-color);--mdc-icon-size:40px;"></ha-icon>
             <div style="font-size:1em;color:var(--secondary-text-color);margin:10px 0 4px;">
@@ -1942,7 +2633,10 @@ class CookPredictorCard extends HTMLElement {
             </div>
           </div>
 
+          ${this._signalBanners(attrs, this._signal, probeActive.map((on, i) => (on ? i : -1)))}
+
           ${this._renderTempsRow(attrs)}
+          ${this._timersSection(attrs)}
 
           <button id="cp-stop"
             style="width:100%;padding:10px;background:none;color:var(--error-color);
@@ -1973,7 +2667,14 @@ class CookPredictorCard extends HTMLElement {
     // Guard: sensor returns "unknown" when the predictor has no estimate yet
     // (rate ≈ 0, no cached value).  Treat that as null so we show "—" rather
     // than clamping to 0 and displaying a full ring with "0m remaining".
-    const timeRemaining = isNaN(_tr) || _tr < 0 ? null : _tr;
+    // Which active probes still count (a finished one is done with), and
+    // whether every one of them has gone quiet — then no estimate is current.
+    const signal = this._signal;
+    const running = (attrs.probe_active || [true])
+      .map((on, i) => (on && !(i > 0 && attrs[`probe_${i + 1}_phase`] === "done") ? i : -1))
+      .filter((i) => i >= 0);
+    const allLost = running.length > 0 && running.every((i) => signal.lost.has(i));
+    const timeRemaining = allLost || isNaN(_tr) || _tr < 0 ? null : _tr;
     const phase = attrs.phase || "heating";
     const confidence = attrs.confidence || "low";
     const phaseColor = { heating: "var(--warning-color)", stall: "var(--error-color)", finishing: "var(--success-color)", unreachable: "var(--error-color)" }[phase] || "var(--primary-color)";
@@ -2016,6 +2717,10 @@ class CookPredictorCard extends HTMLElement {
         centerSecondary = t("estimating");
       }
     }
+    if (allLost) {
+      progress = 0;
+      centerSecondary = t("no_signal");
+    }
 
     // Pull-from-heat: alert when the COLDEST probe ≥ pull point AND close to
     // done (≤ 10 min remaining on the combined/slowest-probe timer).
@@ -2030,12 +2735,13 @@ class CookPredictorCard extends HTMLElement {
       attrs[i === 0 ? "current_temp" : `current_temp_${i + 1}`]
     ).filter(v => v != null);
     const minProbeTemp = probeTemps.length ? Math.min(...probeTemps) : null;
-    const shouldPull = pullTemp != null && minProbeTemp != null
+    const shouldPull = !allLost && pullTemp != null && minProbeTemp != null
       && minProbeTemp >= pullTemp && phase !== "done"
       && (timeRemaining == null || timeRemaining <= 10);
 
     // Ring colour shifts to warning orange when it's time to pull
-    const ringColor = shouldPull ? "var(--warning-color)" : phaseColor;
+    const ringColor = allLost ? "var(--error-color)"
+      : shouldPull ? "var(--warning-color)" : phaseColor;
 
     const offset = (CIRC * (1 - progress)).toFixed(2);
     const timerIcon = timerMode === "countdown" ? "⏱" : "🌡";
@@ -2080,7 +2786,7 @@ class CookPredictorCard extends HTMLElement {
     // Combined mode's countdown is the slowest probe's, so the graph follows that probe.
     const visual = this._viewFor("combined") === "graph"
       ? this._graphBlock(this._entityProbeIndex(attrs), {
-          toggleId: "cp-view-toggle", color: ringColor, timeRemaining, combined: true,
+          toggleId: "cp-view-toggle", color: ringColor, timeRemaining, combined: true, lost: allLost,
           pullC: (idx) => (idx > 0 ? attrs[`probe_${idx + 1}_pull_temp`] ?? null : pullTemp),
           caption: (attrs.probe_active || []).filter(Boolean).length > 1,
         })
@@ -2093,8 +2799,8 @@ class CookPredictorCard extends HTMLElement {
           <!-- Header: icon+title on left, target+confidence on right (mirrors individual tiles) -->
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
             <div style="display:flex;align-items:center;gap:10px;">
-              <ha-icon icon="${shouldPull ? "mdi:fire-off" : phaseIcon}"
-                style="color:${shouldPull ? "var(--warning-color)" : phaseColor};--mdc-icon-size:26px;"></ha-icon>
+              <ha-icon icon="${allLost ? "mdi:thermometer-off" : shouldPull ? "mdi:fire-off" : phaseIcon}"
+                style="color:${ringColor};--mdc-icon-size:26px;"></ha-icon>
               <div>
                 <div style="font-size:1.1em;font-weight:500;">Probe-ability</div>
                 ${shouldPull
@@ -2103,18 +2809,21 @@ class CookPredictorCard extends HTMLElement {
                      </div>`
                   : combinedPresetName
                     ? `<div style="font-size:0.78em;color:var(--secondary-text-color);">
-                         ${combinedPresetName}
+                         ${_esc(combinedPresetName)}
                        </div>`
                     : ""}
               </div>
             </div>
             <div style="text-align:right;font-size:0.8em;color:var(--secondary-text-color);line-height:1.6;">
               <div>${attrs.target_temp != null ? `${_toDisp(attrs.target_temp, _unit)}${_unitLabel(_unit)}` : "?"}</div>
-              ${!shouldPull && confDots
+              ${!allLost && !shouldPull && confDots
                 ? `<div style="letter-spacing:2px;">${confDots}${modelBadge}</div>`
                 : ""}
             </div>
           </div>
+
+          ${this._timerAlerts(attrs)}
+          ${this._signalBanners(attrs, signal, running)}
 
           <!-- Ring (tap to toggle mode) or history graph -->
           ${visual}
@@ -2141,7 +2850,7 @@ class CookPredictorCard extends HTMLElement {
           ${this._renderTempsRow(attrs)}
 
           <!-- Stall banner — only shown when not already displaying pull warning -->
-          ${phase === "stall" && !shouldPull ? `
+          ${phase === "stall" && !shouldPull && !allLost ? `
             <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;margin-top:12px;
                         background:rgba(var(--rgb-error-color,244,67,54),0.12);
                         border:1px solid var(--error-color);border-radius:10px;">
@@ -2155,7 +2864,7 @@ class CookPredictorCard extends HTMLElement {
             </div>` : ""}
 
           <!-- Unreachable banner — ambient has fallen below the target -->
-          ${phase === "unreachable" ? `
+          ${phase === "unreachable" && !allLost ? `
             <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;margin-top:12px;
                         background:rgba(var(--rgb-error-color,244,67,54),0.12);
                         border:1px solid var(--error-color);border-radius:10px;">
@@ -2169,12 +2878,14 @@ class CookPredictorCard extends HTMLElement {
             </div>` : ""}
 
           <!-- Rate -->
-          ${attrs.rate_c_per_minute != null
+          ${attrs.rate_c_per_minute != null && !allLost
             ? `<div style="text-align:center;font-size:0.82em;color:var(--secondary-text-color);margin-top:8px;">
                 ${t("rate", { rate: _unit === "F" ? (attrs.rate_c_per_minute * 9/5).toFixed(2) : attrs.rate_c_per_minute.toFixed(2), unit: _unitLabel(_unit) })}
                 ${phase === "stall" ? `<span style="color:var(--error-color);"> ${t("stalled")}</span>` : ""}
                </div>`
             : ""}
+
+          ${this._timersSection(attrs)}
 
           <button id="cp-stop"
             style="width:100%;padding:10px;background:none;color:var(--error-color);
@@ -2246,7 +2957,18 @@ class CookPredictorCard extends HTMLElement {
       }
     }
 
-    const ambientTemp = attrs.ambient_temp;
+    // A probe without a signal has no current estimate: drop the countdown,
+    // ETA and rate, which would otherwise keep sliding along with the clock.
+    probeData.forEach((pd, i) => {
+      pd.lost = pd.active && pd.phase !== "done" && this._signal.lost.has(i);
+      pd.lastReadingTs = attrs.probe_last_reading_ts?.[i] || null;
+      if (pd.lost) {
+        pd.timeRemaining = null;
+        pd.ratePerMinute = null;
+      }
+    });
+
+    const ambientTemp = this._signal.ambient ? null : attrs.ambient_temp;
 
     // Tiles that will render: active probes plus idle ones with a live sensor.
     const shown = probeData.filter((pd, i) => pd.active || availableSet.has(i)).length;
@@ -2259,14 +2981,14 @@ class CookPredictorCard extends HTMLElement {
       // Skip inactive slots whose sensor reads 0 / unavailable
       if (!pd.active && !availableSet.has(i)) continue;
 
-      const phaseColor = {
+      const phaseColor = pd.lost ? "var(--error-color)" : {
         heating: "var(--warning-color)",
         stall: "var(--error-color)",
         finishing: "var(--success-color)",
         done: "var(--success-color)",
         unreachable: "var(--error-color)",
       }[pd.phase] || "var(--primary-color)";
-      const phaseIcon = {
+      const phaseIcon = pd.lost ? "mdi:thermometer-off" : {
         heating: "mdi:fire",
         stall: "mdi:pause-circle-outline",
         finishing: "mdi:flag-checkered",
@@ -2275,7 +2997,7 @@ class CookPredictorCard extends HTMLElement {
       }[pd.phase] || "mdi:thermometer";
 
       // Pull-from-heat alert — only meaningful once a prediction is running.
-      const shouldPull = pd.active
+      const shouldPull = pd.active && !pd.lost
         && pd.phase !== "collecting" && pd.phase !== "done"
         && pd.pullTemp != null
         && pd.currentTemp != null
@@ -2373,7 +3095,7 @@ class CookPredictorCard extends HTMLElement {
         // Countdown ring — always shows time remaining in individual mode
         let progress = 0;
         let centerPrimary = "—";
-        let centerSecondary = t("estimating");
+        let centerSecondary = pd.lost ? t("no_signal") : t("estimating");
         if (pd.timeRemaining) {
           const elapsed = pd.readingsCount * 0.5;
           const total = pd.timeRemaining + elapsed;
@@ -2416,7 +3138,7 @@ class CookPredictorCard extends HTMLElement {
         const visual = graphView
           ? this._graphBlock(i, {
               toggleId: `cp-view-toggle-${i}`, color: ringColor, pullC: pd.pullTemp,
-              timeRemaining: pd.timeRemaining, compact: true, showEta: false,
+              timeRemaining: pd.timeRemaining, compact: true, showEta: false, lost: pd.lost,
             })
           : `<div style="position:relative;">${this._viewToggle(`cp-view-toggle-${i}`, true, i)}${ringHtml}</div>`;
 
@@ -2463,7 +3185,7 @@ class CookPredictorCard extends HTMLElement {
                 </div>
               </div>
             </div>` : ""}
-          ${pd.phase === "stall" && !shouldPull ? `
+          ${pd.phase === "stall" && !shouldPull && !pd.lost ? `
             <div style="display:flex;align-items:center;gap:6px;padding:5px 8px;margin-top:6px;
                         background:rgba(var(--rgb-error-color,244,67,54),0.1);
                         border:1px solid var(--error-color);border-radius:8px;font-size:0.76em;">
@@ -2471,7 +3193,7 @@ class CookPredictorCard extends HTMLElement {
                 style="color:var(--error-color);--mdc-icon-size:16px;flex-shrink:0;"></ha-icon>
               <span style="color:var(--error-color);">${t("stall_short")}</span>
             </div>` : ""}
-          ${pd.phase === "unreachable" ? `
+          ${pd.phase === "unreachable" && !pd.lost ? `
             <div style="display:flex;align-items:center;gap:6px;padding:5px 8px;margin-top:6px;
                         background:rgba(var(--rgb-error-color,244,67,54),0.1);
                         border:1px solid var(--error-color);border-radius:8px;font-size:0.76em;">
@@ -2495,7 +3217,7 @@ class CookPredictorCard extends HTMLElement {
         : pd.predictionModel === "physics"
         ? `<span style="font-size:0.7em;color:var(--secondary-text-color);opacity:0.5;margin-left:5px;vertical-align:middle;">PHY</span>`
         : "";
-      const showPhaseDetail = pd.active && pd.phase !== "collecting" && pd.phase !== "done";
+      const showPhaseDetail = pd.active && !pd.lost && pd.phase !== "collecting" && pd.phase !== "done";
       const probePresetName = pd.active ? this._getActivePresetName(i) : null;
 
       // Header right side while the tile is open — unchanged from the
@@ -2515,6 +3237,7 @@ class CookPredictorCard extends HTMLElement {
       // Collapsed rows show an icon for every running state; open tiles keep
       // the icon only for the prediction phases, as before.
       const collapsedIcon = !pd.active ? ""
+        : pd.lost ? phaseIcon
         : shouldPull ? "mdi:fire-off"
         : pd.phase === "collecting" ? "mdi:timer-sand"
         : phaseIcon;
@@ -2523,12 +3246,12 @@ class CookPredictorCard extends HTMLElement {
         expanded,
         titleColor: shouldPull && !expanded ? "var(--warning-color)"
           : pd.active ? phaseColor : "var(--secondary-text-color)",
-        icon: expanded ? (showPhaseDetail ? phaseIcon : "") : collapsedIcon,
+        icon: expanded ? (showPhaseDetail || pd.lost ? phaseIcon : "") : collapsedIcon,
         subtitle: pd.active ? (probePresetName || "") : this._idleCookName(i),
         rightHtml,
         summary: this._probeSummary(i, pd, shouldPull, phaseColor),
         alert: shouldPull && !expanded,   // open tiles already show the banner
-        detail: contentBlock + actionBlock,
+        detail: (pd.lost ? this._signalBanners(attrs, this._signal, [i]) : "") + contentBlock + actionBlock,
       });
     }
     this._lastTileCount = shown;
@@ -2546,7 +3269,9 @@ class CookPredictorCard extends HTMLElement {
                          background:var(--divider-color);padding:2px 8px;
                          border-radius:10px;">${t("individual_badge")}</span>
           </div>
+          ${this._timerAlerts(attrs)}
           ${this._tilesContainer(probeSlots, shown)}
+          ${this._timersSection(attrs)}
         </div>
       </ha-card>`;
 
@@ -2590,6 +3315,7 @@ class CookPredictorCard extends HTMLElement {
     this._html = `
       <ha-card>
         <div style="padding:20px;">
+          ${this._timerAlerts(attrs)}
           <div style="text-align:center;padding:24px 0;">
             <ha-icon icon="mdi:check-circle"
               style="color:var(--success-color);--mdc-icon-size:64px;margin-bottom:12px;"></ha-icon>
@@ -2599,6 +3325,7 @@ class CookPredictorCard extends HTMLElement {
               : `<div style="font-size:1em;color:var(--success-color);">${t("target_temp_reached")}</div>`}
           </div>
           ${this._renderTempsRow(attrs)}
+          ${this._timersSection(attrs)}
           <button id="cp-stop"
             style="width:100%;padding:12px;background:var(--primary-color);
                    color:var(--text-primary-color);border:none;border-radius:8px;

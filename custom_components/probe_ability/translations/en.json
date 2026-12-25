@@ -46,15 +46,17 @@
   "options": {
     "step": {
       "init": {
-        "title": "Live Activities (Companion app)",
-        "description": "Show a Live Activity on your phone while a cook is running: current temperature, ambient temperature, progress bar and a countdown to the estimated finish. Requires the Home Assistant Companion app on iOS 17.2+ or Android 16+, and Home Assistant 2026.7 or newer for iOS.{ha_version_note}",
+        "title": "Phones (Companion app)",
+        "description": "Live Activities show a running cook on your phone: current temperature, ambient temperature, progress bar and a countdown to the estimated finish. They require the Home Assistant Companion app on iOS 17.2+ or Android 16+, and Home Assistant 2026.7 or newer for iOS. Timer reminders are ordinary notifications and work on any version.{ha_version_note}",
         "data": {
-          "live_activity_targets": "Devices (notify.mobile_app_… services)",
-          "live_activity_show_ambient": "Show ambient temperature"
+          "live_activity_targets": "Live Activity devices (notify.mobile_app_… services)",
+          "live_activity_show_ambient": "Show ambient temperature",
+          "timer_targets": "Timer reminder devices"
         },
         "data_description": {
           "live_activity_targets": "One Live Activity per selected device. Leave empty to disable.",
-          "live_activity_show_ambient": "Adds the ambient (pit / oven) temperature next to the probe temperature."
+          "live_activity_show_ambient": "Adds the ambient (pit / oven) temperature next to the probe temperature.",
+          "timer_targets": "These phones get a notification when a cook timer finishes. Leave empty for a notification in Home Assistant only."
         }
       }
     }
@@ -76,6 +78,11 @@
         "new_cook_probe": "New Cook ({name})",
         "stop_probe": "Stop {name}",
         "new_cook": "New Cook",
+        "no_signal": "No signal",
+        "no_signal_probe": "No signal from {name}",
+        "no_signal_ambient": "No signal from the ambient sensor",
+        "no_signal_detail": "Check the sensor, its plug and the thermometer.",
+        "last_reading": "Last reading {time}",
         "combined": "🔗 Combined",
         "individual_toggle": "⚡ Individual",
         "mode_combined": "Combined",
@@ -162,7 +169,66 @@
         "graph_range": "Earliest {min} · latest {max}",
         "graph_slowest": "Showing the slowest probe: {name}",
         "graph_aria": "Temperature history and forecast: now {temp}, target {target}",
-        "graph_aria_eta": "Temperature history and forecast: now {temp}, target {target}, done about {eta}"
+        "graph_aria_eta": "Temperature history and forecast: now {temp}, target {target}, done about {eta}",
+        "timers": "Timers",
+        "timer_add": "Add timer",
+        "timer_new": "New timer",
+        "timer_what": "What to do",
+        "timer_what_hint": "e.g. Flip the meat",
+        "timer_after": "After",
+        "timer_hours": "hours",
+        "timer_minutes": "minutes",
+        "timer_from_now": "Counts from now.",
+        "timer_from_start": "Starts counting when the cook starts.",
+        "timer_for": "For",
+        "timer_whole_cook": "The whole cook",
+        "timer_then": "Then also",
+        "timer_then_none": "Nothing, just remind me",
+        "timer_then_set": "Set a temperature or value",
+        "timer_then_on": "Turn something on",
+        "timer_then_off": "Turn something off",
+        "timer_then_run": "Run a script, scene, automation or button",
+        "timer_entity": "Which one",
+        "timer_select_entity": "— Select —",
+        "timer_no_entities": "Home Assistant has nothing suitable for this.",
+        "timer_value": "New value",
+        "timer_planned": "{time} after the start",
+        "timer_at": "at {time}",
+        "timer_due": "Timer finished at {time}",
+        "timer_action_failed": "The action did not run. Check it yourself.",
+        "timer_action_set": "{name} to {value}",
+        "timer_action_on": "Turn on {name}",
+        "timer_action_off": "Turn off {name}",
+        "timer_action_run": "Run {name}",
+        "timer_action_other": "Runs an action",
+        "timer_remove": "Remove timer",
+        "timer_err_duration": "Enter how long the timer should run.",
+        "timer_err_entity": "Select what the action applies to.",
+        "timer_err_value": "Enter a value from {min} to {max}.",
+        "dismiss": "Dismiss",
+        "seconds_short": "s",
+        "save": "Save",
+        "cancel": "Cancel",
+        "close": "Close",
+        "failed": "That did not work: {error}",
+        "cuts_edit": "Edit cuts",
+        "cuts_title": "Meat cuts",
+        "cuts_hint": "Untick the cuts you don't use. Changes apply to everyone using this Home Assistant.",
+        "cut_new": "Add your own cut",
+        "cut_edit": "Edit {name}",
+        "cut_delete": "Delete {name}",
+        "cut_delete_confirm": "Delete {name}?",
+        "cut_name": "Name",
+        "cut_name_hint": "e.g. Picanha",
+        "cut_like": "Cooks like",
+        "cut_like_none": "Not sure",
+        "cut_like_hint": "Helps the time prediction.",
+        "cut_temps": "Target temperatures ({unit}), fill in at least one",
+        "cut_err_name": "Enter a name.",
+        "cut_err_exists": "There is already a cut with this name.",
+        "cut_err_temp": "Enter at least one temperature from {min} to {max}.",
+        "cut_err_not_found": "This cut no longer exists.",
+        "cut_err_too_many": "You have reached the maximum number of cuts."
       }
     },
     "preset_category": {
@@ -230,7 +296,12 @@
         "low_confidence": "low confidence",
         "msg_ambient": "ambient {ambient}",
         "auto_stop_title": "BBQ Cook Auto-Stopped",
-        "auto_stop_message": "Cook \"{cook}\" was automatically stopped because all probes ({probes}) have been disconnected."
+        "auto_stop_message": "Cook \"{cook}\" was automatically stopped because all probes ({probes}) have been disconnected.",
+        "timer_default": "Timer",
+        "timer_finished": "Timer finished",
+        "timer_action_failed": "⚠️ The action did not run: {error}",
+        "timer_action_skipped": "⚠️ Home Assistant was not running when this timer ended, so its action was skipped.",
+        "timer_entity_unavailable": "{entity} is not available"
       }
     }
   },
@@ -300,6 +371,46 @@
           "description": "Which probe to update: its number minus 1 (0–3). Omit to update all probes."
         }
       }
+    },
+    "add_timer": {
+      "name": "Add timer",
+      "description": "Add a reminder to the cook, optionally with actions to run. It counts from now while a cook is running, otherwise from the start of the next cook.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Config entry ID (optional if only one instance)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long until the timer finishes."
+        },
+        "description": {
+          "name": "Description",
+          "description": "What to do when the timer finishes."
+        },
+        "probe_index": {
+          "name": "Probe index",
+          "description": "The probe this timer belongs to: its number minus 1 (0–3). Omit for the whole cook."
+        },
+        "actions": {
+          "name": "Actions",
+          "description": "Actions to run when the timer finishes."
+        }
+      }
+    },
+    "remove_timer": {
+      "name": "Remove timer",
+      "description": "Cancel a timer, or dismiss one that has finished.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Config entry ID (optional if only one instance)."
+        },
+        "timer_id": {
+          "name": "Timer ID",
+          "description": "The timer's id, from the timers attribute of the time remaining sensor."
+        }
+      }
     }
   },
   "exceptions": {
@@ -314,6 +425,21 @@
     },
     "no_probes_available": {
       "message": "Cannot start cook: no probe sensors are currently available"
+    },
+    "no_instance": {
+      "message": "No Probe-ability instance found"
+    },
+    "timer_probe_not_configured": {
+      "message": "Cannot add timer: {probe} is not configured in this Probe-ability instance"
+    },
+    "timer_no_duration": {
+      "message": "Cannot add timer: the duration must be longer than zero"
+    },
+    "too_many_timers": {
+      "message": "Cannot add timer: there can be at most {max} timers"
+    },
+    "timer_not_found": {
+      "message": "This timer no longer exists"
     }
   }
 }

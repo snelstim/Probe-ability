@@ -4,8 +4,10 @@ from __future__ import annotations
 
 __version__ = "0.12.14"
 
+import json
 import logging
 import time
+from copy import deepcopy
 from pathlib import Path
 
 from homeassistant.util import dt as dt_util
@@ -39,6 +41,7 @@ from .const import (
     CONF_LIVE_ACTIVITY_AMBIENT,
     CONF_LIVE_ACTIVITY_TARGETS,
     CONF_SHARE_DATA,
+    DATA_CUTS,
     DEFAULT_COOK_NAME,
     DEFAULT_LIVE_ACTIVITY_AMBIENT,
     DEFAULT_TARGET_TEMP,
@@ -50,6 +53,8 @@ from .const import (
     PROBE_MODE_INDIVIDUAL,
     PROBE_NAME_KEYS,
     PROBE_SENSOR_KEYS,
+    SERVICE_ADD_TIMER,
+    SERVICE_REMOVE_TIMER,
     SERVICE_SET_TARGET,
     SERVICE_START_COOK,
     SERVICE_STOP_COOK,
@@ -59,9 +64,11 @@ from .const import (
     TARGET_REACHED_TOLERANCE_C,
     display_unit,
 )
+from .cuts import CutLibrary
 from .live_activity import LiveActivityManager
 from .predictor import CookPredictor
 from .texts import Texts
+from .timers import CookTimers
 from .websocket_api import async_register as _async_register_websocket
 
 
@@ -85,7 +92,8 @@ _URL_BASE = "/probe_ability"
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register static files for the Lovelace card and the graph's websocket command."""
+    """Register the card's static files and websocket commands, load the user's cuts."""
+    await _async_load_cuts(hass)
     _async_register_websocket(hass)
     paths = [
         StaticPathConfig(f"{_URL_BASE}/{fname}", str(_WWW_DIR / fname), True)
@@ -95,6 +103,17 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     if paths:
         await hass.http.async_register_static_paths(paths)
     return True
+
+
+async def _async_load_cuts(hass: HomeAssistant) -> None:
+    """Load the custom / hidden cuts, and save them after every change."""
+    presets = await hass.async_add_executor_job(
+        lambda: json.loads((_WWW_DIR / "cook_presets.json").read_text(encoding="utf-8"))
+    )
+    store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.cuts")
+    cuts = CutLibrary(presets, await store.async_load())
+    cuts.listen(lambda: hass.async_create_task(store.async_save(cuts.to_dict())))
+    hass.data[DATA_CUTS] = cuts
 
 
 async def _async_load_texts(hass: HomeAssistant) -> Texts:
@@ -170,7 +189,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Unregister services if no entries left
     if not hass.data.get(DOMAIN):
-        for service in (SERVICE_START_COOK, SERVICE_STOP_COOK, SERVICE_SET_TARGET):
+        for service in (
+            SERVICE_START_COOK,
+            SERVICE_STOP_COOK,
+            SERVICE_SET_TARGET,
+            SERVICE_ADD_TIMER,
+            SERVICE_REMOVE_TIMER,
+        ):
             hass.services.async_remove(DOMAIN, service)
 
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
@@ -187,6 +212,17 @@ def _get_first_monitor(hass: HomeAssistant) -> CookMonitor | None:
     if monitors:
         return next(iter(monitors.values()))
     return None
+
+
+def _timer_actions(value) -> list:
+    """Check an action list but keep it as given.
+
+    The validated form holds templates and timedeltas, which can't be stored;
+    the timer validates again when it runs.
+    """
+    actions = value if isinstance(value, list) else [value]
+    cv.SCRIPT_SCHEMA(deepcopy(actions))
+    return actions
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -231,6 +267,34 @@ def _register_services(hass: HomeAssistant) -> None:
             return
         probe_index = call.data.get("probe_index")
         monitor.set_target(call.data[ATTR_TARGET_TEMP], probe_index=probe_index)
+
+    async def handle_add_timer(call: ServiceCall) -> None:
+        entry_id = call.data.get("entry_id")
+        monitor = (
+            _get_monitor(hass, entry_id) if entry_id else _get_first_monitor(hass)
+        )
+        if not monitor:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="no_instance"
+            )
+        monitor.timers.add(
+            call.data["duration"].total_seconds(),
+            description=call.data.get("description", ""),
+            probe=call.data.get("probe_index"),
+            actions=call.data.get("actions"),
+            user_id=call.context.user_id,
+        )
+
+    async def handle_remove_timer(call: ServiceCall) -> None:
+        entry_id = call.data.get("entry_id")
+        monitor = (
+            _get_monitor(hass, entry_id) if entry_id else _get_first_monitor(hass)
+        )
+        if not monitor:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="no_instance"
+            )
+        monitor.timers.remove(call.data["timer_id"])
 
     hass.services.async_register(
         DOMAIN,
@@ -278,6 +342,35 @@ def _register_services(hass: HomeAssistant) -> None:
                 vol.Optional("probe_index"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=MAX_PROBES - 1)
                 ),
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_ADD_TIMER,
+        handle_add_timer,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("duration"): cv.positive_time_period,
+                vol.Optional("description", default=""): cv.string,
+                vol.Optional("probe_index"): vol.All(
+                    vol.Coerce(int), vol.Range(min=0, max=MAX_PROBES - 1)
+                ),
+                vol.Optional("actions"): _timer_actions,
+            }
+        ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REMOVE_TIMER,
+        handle_remove_timer,
+        schema=vol.Schema(
+            {
+                vol.Optional("entry_id"): cv.string,
+                vol.Required("timer_id"): cv.string,
             }
         ),
     )
@@ -338,6 +431,9 @@ class CookMonitor:
                 CONF_LIVE_ACTIVITY_AMBIENT, DEFAULT_LIVE_ACTIVITY_AMBIENT
             ),
         )
+
+        # Reminders and timed actions
+        self.timers = CookTimers(self)
 
     def set_texts(self, texts: Texts) -> None:
         """Switch to strings in a new server language."""
@@ -598,6 +694,12 @@ class CookMonitor:
     async def async_load(self) -> None:
         """Load persisted state."""
         data = await self._store.async_load()
+        self.timers.load((data or {}).get("timers"))
+        self._restore_cook(data)
+        self.timers.restore()
+
+    def _restore_cook(self, data: dict | None) -> None:
+        """Resume the cook that was running, if any."""
         if not data or not data.get("active"):
             return
 
@@ -747,12 +849,14 @@ class CookMonitor:
                 )
 
         self.probe_mode = probe_mode
+        cuts = self.hass.data.get(DATA_CUTS)
+        model_name = cuts.model_name(cook_name) if cuts else cook_name
 
         for i in indices:
             if i >= len(self.predictors):
                 continue
             self.predictors[i] = CookPredictor(target_temp=target_temp)
-            self.predictors[i].cook_name = cook_name
+            self.predictors[i].cook_name = model_name
             self.predictors[i]._start_temp = None
             self.probe_active[i] = True
             self.probe_target[i] = target_temp
@@ -760,6 +864,7 @@ class CookMonitor:
             self._last_reading_ts[i] = 0.0
             self._probe_gone[i] = None
 
+        self.timers.cook_started()
         self._start_listening()
         self._arm_auto_stop()
         self._notify_entities()
@@ -811,7 +916,10 @@ class CookMonitor:
                             readings=readings_snapshot,
                             target_temp=pred.target_temp,
                             reached_target=reached,
-                            cook_name=self.probe_name[i],
+                            # Never a custom cut's own name: retraining needs one
+                            # the model knows, and the shared data stays anonymous
+                            cook_name=pred.cook_name or self.probe_name[i],
+                            display_name=self.probe_name[i],
                             pulled_at=pred.pulled_at_c,
                             rest_peak=pred.rest_peak_c,
                             target_history=pred.target_history,
@@ -830,7 +938,7 @@ class CookMonitor:
                         self._async_share_cook(
                             readings=readings_snapshot,
                             target_temp=pred.target_temp,
-                            cook_name=self.probe_name[i],
+                            cook_name=pred.cook_name or self.probe_name[i],
                             reached_target=reached,
                             pulled_at=pred.pulled_at_c,
                             rest_peak=pred.rest_peak_c,
@@ -847,6 +955,7 @@ class CookMonitor:
             self._last_reading_ts[i] = 0.0
             self._probe_gone[i] = None
 
+        self.timers.cook_stopped()
         # Stop listening only when all probes are idle
         if not self.active:
             self._stop_listening()
@@ -868,6 +977,7 @@ class CookMonitor:
         pulled_at: float | None = None,
         rest_peak: float | None = None,
         target_history: list | None = None,
+        display_name: str | None = None,
     ) -> None:
         """Write cook readings to a CSV file for model fine-tuning.
 
@@ -923,6 +1033,8 @@ class CookMonitor:
                 fh.write(f"# probe_index: {probe_index}\n")
                 fh.write(f"# probe_mode: {probe_mode}\n")
                 fh.write(f"# cook_name: {cook_name}\n")
+                if display_name and display_name != cook_name:
+                    fh.write(f"# display_name: {display_name}\n")
                 fh.write(f"# target_temp_c: {target_temp}\n")
                 if target_history:
                     fh.write(f"# target_history: {json.dumps(target_history)}\n")
@@ -1086,6 +1198,7 @@ class CookMonitor:
         """Clean up on unload."""
         self._cancel_auto_stop()
         self._stop_listening()
+        self.timers.async_stop()
 
     @callback
     def _async_on_state_change(self, event: Event) -> None:
@@ -1143,6 +1256,7 @@ class CookMonitor:
             {
                 "active": self.active,
                 "probe_mode": self.probe_mode,
+                "timers": self.timers.to_list(),
                 "probes": [
                     {
                         "active": active,

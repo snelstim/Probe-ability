@@ -1,0 +1,165 @@
+"""The user's own meat cuts, and which cuts they have hidden.
+
+One list for the whole Home Assistant, shared by every instance, user and
+browser.  The built-in cuts stay in www/cook_presets.json; the card merges the
+two.  HA-free (the store is passed in) so it can be tested alone.
+
+The prediction model only knows the built-in cuts, so a custom cut may say
+which of them it cooks like.  model_name() translates a cook name accordingly;
+that name — never the one the user typed — is what the model, the data export
+and the shared dataset see.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+
+MAX_CUSTOM_CUTS = 100
+MAX_LABEL = 40
+MIN_TEMP_C = 30.0
+MAX_TEMP_C = 200.0
+
+
+class CutError(ValueError):
+    """A rejected change; ``code`` selects the card's message (cut_err_<code>)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class CutLibrary:
+    """Custom and hidden cuts on top of the built-in presets."""
+
+    def __init__(self, presets: dict, saved: dict | None = None) -> None:
+        self._categories = {c["id"]: c for c in presets["categories"]}
+        self._doneness: dict[str, str] = {
+            d["id"]: d["label"]
+            for category in presets["categories"]
+            for cut in category["cuts"]
+            for d in cut["doneness"]
+        }
+        saved = saved or {}
+        self._hidden: set[str] = set(saved.get("hidden", []))
+        self._custom: list[dict] = [
+            c for c in saved.get("custom", []) if c.get("category") in self._categories
+        ]
+        self._listeners: list[Callable[[], None]] = []
+
+    def to_dict(self) -> dict:
+        """For the store and the card."""
+        return {"hidden": sorted(self._hidden), "custom": [dict(c) for c in self._custom]}
+
+    def listen(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener`` after every change; returns the unsubscribe function."""
+        self._listeners.append(listener)
+        return lambda: listener in self._listeners and self._listeners.remove(listener)
+
+    def _changed(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    def _built_in(self, category: str, cut_id: str) -> dict | None:
+        cuts = self._categories[category]["cuts"]
+        return next((c for c in cuts if c["id"] == cut_id), None)
+
+    # ── Changes ──────────────────────────────────────────────────────────
+
+    def set_hidden(self, category: str, cut_id: str, hidden: bool) -> None:
+        """Hide or show a cut.  Keyed with its category: "shoulder" is in two."""
+        if category not in self._categories or not (
+            self._built_in(category, cut_id)
+            or any(c["id"] == cut_id and c["category"] == category for c in self._custom)
+        ):
+            raise CutError("not_found")
+        key = f"{category}/{cut_id}"
+        if hidden:
+            self._hidden.add(key)
+        else:
+            self._hidden.discard(key)
+        self._changed()
+
+    def save(self, cut: dict) -> str:
+        """Add a cut, or replace the custom one with the same ``id``."""
+        category = cut.get("category")
+        if category not in self._categories:
+            raise CutError("not_found")
+        cut_id = cut.get("id")
+        index = next((i for i, c in enumerate(self._custom) if c["id"] == cut_id), None)
+        if cut_id and index is None:
+            raise CutError("not_found")
+        if index is None and len(self._custom) >= MAX_CUSTOM_CUTS:
+            raise CutError("too_many")
+
+        label = " ".join(str(cut.get("label") or "").split())[:MAX_LABEL].strip()
+        if not label:
+            raise CutError("name")
+        taken = [c["label"] for c in self._categories[category]["cuts"]] + [
+            c["label"] for c in self._custom if c["category"] == category and c["id"] != cut_id
+        ]
+        if label.casefold() in (name.casefold() for name in taken):
+            raise CutError("exists")
+
+        like = cut.get("like") or None
+        if like and not self._built_in(category, like):
+            raise CutError("not_found")
+
+        doneness = []
+        for d in cut.get("doneness") or []:
+            if not isinstance(d, dict) or d.get("id") not in self._doneness:
+                raise CutError("not_found")
+            try:
+                temp = round(float(d.get("temp")), 2)
+            except (TypeError, ValueError):
+                raise CutError("temp") from None
+            if not MIN_TEMP_C <= temp <= MAX_TEMP_C:
+                raise CutError("temp")
+            doneness.append({"id": d["id"], "label": self._doneness[d["id"]], "temp": temp})
+        if not doneness:
+            raise CutError("temp")
+
+        saved = {
+            "id": cut_id or f"custom_{uuid.uuid4().hex[:8]}",
+            "category": category,
+            "label": label,
+            "like": like,
+            "doneness": doneness,
+        }
+        if index is None:
+            self._custom.append(saved)
+        else:
+            # A cut that moved to another category leaves its hidden flag behind
+            self._hidden.discard(f"{self._custom[index]['category']}/{cut_id}")
+            self._custom[index] = saved
+        self._changed()
+        return saved["id"]
+
+    def delete(self, cut_id: str) -> None:
+        """Remove a custom cut (built-in ones can only be hidden)."""
+        cut = next((c for c in self._custom if c["id"] == cut_id), None)
+        if cut is None:
+            raise CutError("not_found")
+        self._custom.remove(cut)
+        self._hidden.discard(f"{cut['category']}/{cut_id}")
+        self._changed()
+
+    # ── Prediction model ─────────────────────────────────────────────────
+
+    def model_name(self, cook_name: str) -> str:
+        """The built-in name the model should use for ``cook_name``.
+
+        "Beef Picanha Medium" becomes "Beef Sirloin" when Picanha cooks like
+        sirloin (the model then takes the doneness nearest the target), else
+        just "Beef".  Any other name is returned unchanged.
+        """
+        for cut in self._custom:
+            category = self._categories[cut["category"]]
+            base = f"{category['label']} {cut['label']}"
+            if cook_name != base and cook_name not in (
+                f"{base} {d['label']}" for d in cut["doneness"]
+            ):
+                continue
+            like = self._built_in(cut["category"], cut["like"]) if cut.get("like") else None
+            return f"{category['label']} {like['label']}" if like else category["label"]
+        return cook_name

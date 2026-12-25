@@ -1,4 +1,4 @@
-"""The user's own meat cuts, and which cuts they have hidden.
+"""The user's own meat cuts, changed temperatures, and which cuts are hidden.
 
 One list for the whole Home Assistant, shared by every instance, user and
 browser.  The built-in cuts stay in www/cook_presets.json; the card merges the
@@ -45,11 +45,21 @@ class CutLibrary:
         self._custom: list[dict] = [
             c for c in saved.get("custom", []) if c.get("category") in self._categories
         ]
+        # Doneness levels replacing those of a built-in cut, by "category/cut"
+        self._levels: dict[str, list[dict]] = {}
+        for key, levels in (saved.get("levels") or {}).items():
+            category, _, cut_id = key.partition("/")
+            if category in self._categories and self._built_in(category, cut_id):
+                self._levels[key] = levels
         self._listeners: list[Callable[[], None]] = []
 
     def to_dict(self) -> dict:
         """For the store and the card."""
-        return {"hidden": sorted(self._hidden), "custom": [dict(c) for c in self._custom]}
+        return {
+            "hidden": sorted(self._hidden),
+            "custom": [dict(c) for c in self._custom],
+            "levels": dict(self._levels),
+        }
 
     def listen(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call ``listener`` after every change; returns the unsubscribe function."""
@@ -80,6 +90,37 @@ class CutLibrary:
             self._hidden.discard(key)
         self._changed()
 
+    def _check_levels(self, levels: list | None) -> list[dict]:
+        """Validate doneness levels ({id, temp °C}) and add their names."""
+        doneness = []
+        for d in levels or []:
+            if not isinstance(d, dict) or d.get("id") not in self._doneness:
+                raise CutError("not_found")
+            try:
+                temp = round(float(d.get("temp")), 2)
+            except (TypeError, ValueError):
+                raise CutError("temp") from None
+            if not MIN_TEMP_C <= temp <= MAX_TEMP_C:
+                raise CutError("temp")
+            doneness.append({"id": d["id"], "label": self._doneness[d["id"]], "temp": temp})
+        if not doneness:
+            raise CutError("temp")
+        return doneness
+
+    def set_levels(self, category: str, cut_id: str, levels: list | None) -> None:
+        """Change the doneness levels of a built-in cut; None restores its own."""
+        cut = self._built_in(category, cut_id) if category in self._categories else None
+        if cut is None:
+            raise CutError("not_found")
+        key = f"{category}/{cut_id}"
+        doneness = None if levels is None else self._check_levels(levels)
+        standard = {d["id"]: float(d["temp"]) for d in cut["doneness"]}
+        if doneness is None or {d["id"]: d["temp"] for d in doneness} == standard:
+            self._levels.pop(key, None)
+        else:
+            self._levels[key] = doneness
+        self._changed()
+
     def save(self, cut: dict) -> str:
         """Add a cut, or replace the custom one with the same ``id``."""
         category = cut.get("category")
@@ -105,19 +146,7 @@ class CutLibrary:
         if like and not self._built_in(category, like):
             raise CutError("not_found")
 
-        doneness = []
-        for d in cut.get("doneness") or []:
-            if not isinstance(d, dict) or d.get("id") not in self._doneness:
-                raise CutError("not_found")
-            try:
-                temp = round(float(d.get("temp")), 2)
-            except (TypeError, ValueError):
-                raise CutError("temp") from None
-            if not MIN_TEMP_C <= temp <= MAX_TEMP_C:
-                raise CutError("temp")
-            doneness.append({"id": d["id"], "label": self._doneness[d["id"]], "temp": temp})
-        if not doneness:
-            raise CutError("temp")
+        doneness = self._check_levels(cut.get("doneness"))
 
         saved = {
             "id": cut_id or f"custom_{uuid.uuid4().hex[:8]}",
@@ -151,8 +180,18 @@ class CutLibrary:
 
         "Beef Picanha Medium" becomes "Beef Sirloin" when Picanha cooks like
         sirloin (the model then takes the doneness nearest the target), else
-        just "Beef".  Any other name is returned unchanged.
+        just "Beef".  A level of a built-in cut that the user added or gave
+        another temperature also becomes the bare cut: the model has not learned
+        that combination.  Any other name is returned unchanged.
         """
+        for key, levels in self._levels.items():
+            category_id, _, cut_id = key.partition("/")
+            cut = self._built_in(category_id, cut_id)
+            base = f"{self._categories[category_id]['label']} {cut['label']}"
+            standard = {d["id"]: d["temp"] for d in cut["doneness"]}
+            for d in levels:
+                if cook_name == f"{base} {d['label']}" and standard.get(d["id"]) != d["temp"]:
+                    return base
         for cut in self._custom:
             category = self._categories[cut["category"]]
             base = f"{category['label']} {cut['label']}"

@@ -13,7 +13,8 @@ shared countdown — the slowest, as the time_remaining sensor does — instead 
 the ``probe`` slot asked for; the reply says which probe that was.
 
 ``probe_ability/cuts/subscribe`` sends the custom and hidden cuts now and after
-every change; ``cuts/hide``, ``cuts/save`` and ``cuts/delete`` change them.
+every change; ``cuts/hide``, ``cuts/save``, ``cuts/levels`` and ``cuts/delete``
+change them.
 """
 
 from __future__ import annotations
@@ -203,6 +204,24 @@ def ws_cuts_save(
 
 
 @websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/cuts/levels",
+        vol.Required("category"): str,
+        vol.Required("cut"): str,
+        vol.Optional("doneness"): list,
+    }
+)
+@callback
+def ws_cuts_levels(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Change a built-in cut's doneness levels; without ``doneness``, restore them."""
+    _change_cuts(connection, msg, lambda: hass.data[DATA_CUTS].set_levels(
+        msg["category"], msg["cut"], msg.get("doneness")
+    ))
+
+
+@websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/cuts/delete", vol.Required("cut"): str}
 )
 @callback
@@ -215,5 +234,5 @@ def ws_cuts_delete(
 
 def async_register(hass: HomeAssistant) -> None:
     """Register the websocket commands (once, from async_setup)."""
-    for command in (ws_history, ws_cuts_subscribe, ws_cuts_hide, ws_cuts_save, ws_cuts_delete):
+    for command in (ws_history, ws_cuts_subscribe, ws_cuts_hide, ws_cuts_save, ws_cuts_levels, ws_cuts_delete):
         websocket_api.async_register_command(hass, command)

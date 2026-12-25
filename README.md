@@ -277,7 +277,7 @@ Stopping the cook, or one probe, removes its running timers without running thei
 
 ### Your own meat cuts
 
-The pencil button next to the categories (**Edit cuts** when no probe is on) opens **Meat cuts**. Untick the cuts you don't use; a category with nothing ticked disappears from the card. **Add your own cut** adds one to the selected category with a name and one or more target temperatures. The list is stored in Home Assistant, so it is the same for every user, device and instance.
+The pencil button next to the categories (**Edit cuts** when no probe is on) opens **Meat cuts**. Untick the cuts you don't use; a category with nothing ticked disappears from the card. The pencil next to a cut changes its doneness levels and their temperatures, and **Reset to standard** undoes that for a built-in cut. **Add your own cut** adds one to the selected category with a name and the doneness levels you tick, each with its own target temperature. Only those levels are offered when you pick the cut. The list is stored in Home Assistant, so it is the same for every user, device and instance.
 
 Pick the built-in cut yours **cooks like** if there is one: the prediction model only knows the built-in cuts and uses that one. With *Not sure* it uses the category. The name you typed is never part of the shared dataset; a local export keeps it as `display_name`.
 

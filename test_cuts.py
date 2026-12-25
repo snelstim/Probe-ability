@@ -49,7 +49,7 @@ def test_changes() -> None:
     cuts.set_hidden("pork", "shoulder", False)
     cuts.set_hidden("beef", cut_id, True)
     cuts.delete(cut_id)
-    check("deleting leaves nothing behind", cuts.to_dict() == {"hidden": [], "custom": []})
+    check("deleting leaves nothing behind", cuts.to_dict() == {"hidden": [], "custom": [], "levels": {}})
     check("listeners hear every change", len(changes) == 6)
     unsubscribe()
     cuts.set_hidden("beef", "flank", True)
@@ -99,6 +99,26 @@ def test_model() -> None:
     check("the user sees their own", m.probe_name[0] == "Beef Picanha Medium")
 
 
+def test_levels() -> None:
+    print("changed temperatures of a built-in cut")
+    cuts = CutLibrary(PRESETS)
+    levels = [{"id": "rare", "temp": 50}, {"id": "medium", "temp": 57}, {"id": "pulled", "temp": 90}]
+    cuts.set_levels("beef", "sirloin", levels)
+    again = CutLibrary(PRESETS, json.loads(json.dumps(cuts.to_dict())))
+    check("survives the store", [d["temp"] for d in again.to_dict()["levels"]["beef/sirloin"]] == [50, 57, 90])
+    check("standard level: name unchanged", cuts.model_name("Beef Sirloin Rare") == "Beef Sirloin Rare")
+    check("other temperature: nearest level", cuts.model_name("Beef Sirloin Medium") == "Beef Sirloin")
+    check("added level is still sirloin to the model", cuts.model_name("Beef Sirloin Pulled") == "Beef Sirloin")
+    check("other cuts untouched", cuts.model_name("Beef Rib Eye Medium") == "Beef Rib Eye Medium")
+    check("at least one level", code(lambda: cuts.set_levels("beef", "sirloin", [])) == "temp")
+    check("a refused change keeps the old", "beef/sirloin" in cuts.to_dict()["levels"])
+    check("unknown cut", code(lambda: cuts.set_levels("beef", "belly", levels)) == "not_found")
+    cuts.set_levels("beef", "sirloin", None)
+    check("reset", cuts.to_dict()["levels"] == {})
+    cuts.set_levels("lamb", "shoulder", [{"id": "fall_apart", "temp": 85}])
+    check("saving the standard values stores nothing", cuts.to_dict()["levels"] == {})
+
+
 def test_shared_data() -> None:
     print("export and sharing")
     cuts = CutLibrary(PRESETS)
@@ -129,5 +149,6 @@ if __name__ == "__main__":
     test_changes()
     test_rejected()
     test_model()
+    test_levels()
     test_shared_data()
     print(f"\nAll {fakes.PASSED} checks passed")

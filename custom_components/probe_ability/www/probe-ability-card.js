@@ -1683,7 +1683,7 @@ class CookPredictorCard extends HTMLElement {
 
     // No sensors at all, or ambient unavailable → inform the user, no start button
     if (!this._ambientOk() || available.length === 0) {
-      this._renderNoSensors();
+      this._renderNoSensors(attrs);
       return;
     }
 
@@ -1733,7 +1733,9 @@ class CookPredictorCard extends HTMLElement {
     }
   }
 
-  _renderNoSensors() {
+  // No cook can be started, but cuts can be edited and timers planned: that is
+  // often done before the thermometer is switched on.
+  _renderNoSensors(attrs) {
     this._html = `
       <ha-card>
         <div style="padding:20px;">
@@ -1752,6 +1754,14 @@ class CookPredictorCard extends HTMLElement {
               ${t("no_probe_sensors_hint")}
             </div>
           </div>`}
+          <div style="text-align:center;">
+            <button data-pa-action="cuts"
+              style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:20px;cursor:pointer;
+                     border:1px dashed var(--divider-color);background:none;color:var(--secondary-text-color);font-size:0.85em;">
+              <ha-icon icon="mdi:pencil" style="--mdc-icon-size:16px;"></ha-icon>${t("cuts_edit")}
+            </button>
+          </div>
+          ${this._hideNoData ? "" : this._timersSection(attrs)}
         </div>
       </ha-card>`;
   }

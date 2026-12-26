@@ -283,6 +283,7 @@ def _register_services(hass: HomeAssistant) -> None:
             probe=call.data.get("probe_index"),
             actions=call.data.get("actions"),
             user_id=call.context.user_id,
+            before_end=call.data["before_end"],
         )
 
     async def handle_remove_timer(call: ServiceCall) -> None:
@@ -354,6 +355,7 @@ def _register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("entry_id"): cv.string,
                 vol.Required("duration"): cv.positive_time_period,
+                vol.Optional("before_end", default=False): cv.boolean,
                 vol.Optional("description", default=""): cv.string,
                 vol.Optional("probe_index"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=MAX_PROBES - 1)
@@ -956,6 +958,7 @@ class CookMonitor:
             self._probe_gone[i] = None
 
         self.timers.cook_stopped()
+        self.timers.follow_end()   # without a stopped probe the rest may end sooner
         # Stop listening only when all probes are idle
         if not self.active:
             self._stop_listening()
@@ -1164,6 +1167,7 @@ class CookMonitor:
             if i < len(self.predictors):
                 self.predictors[i].target_temp = target_temp
                 self.probe_target[i] = target_temp
+        self.timers.follow_end()
         self._notify_entities()
         self.live_activity.refresh(self, force=True)
 
@@ -1244,6 +1248,8 @@ class CookMonitor:
             self._last_reading_ts[i] = now
             reading_added = True
 
+        if reading_added:
+            self.timers.follow_end()
         self._notify_entities()
         # Only re-evaluate the Live Activity when a probe reading was actually
         # recorded — this handler also fires for every ambient sensor change.

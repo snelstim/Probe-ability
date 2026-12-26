@@ -6,6 +6,10 @@ in the list (the card shows them as an alert) until dismissed; stopping the cook
 drops every timer that had started, so an action never runs for a cook that is
 over.
 
+A timer can also run *before the end*: its delay is then counted back from the
+moment the cook is predicted to reach its target.  It moves along with the
+prediction and waits while there is none.
+
 When a timer finishes it raises a Home Assistant notification, pushes to the
 configured phones, fires EVENT_TIMER_FINISHED and runs its actions — a list in
 Home Assistant's own action syntax, so anything an automation can do works.
@@ -35,7 +39,11 @@ from .const import (
     MAX_TIMERS,
     PROBE_MODE_COMBINED,
     TIMER_ACTION_GRACE,
+    TIMER_END_MIN_COOK_S,
+    TIMER_END_MIN_PROGRESS,
+    TIMER_END_SETTLE,
 )
+from .predictor import combined_driver
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +59,11 @@ def timer_targets(options) -> list[str]:
 
 @dataclass
 class CookTimer:
-    """One timer.  ``due_ts`` is None while it is waiting for its cook to start."""
+    """One timer.
+
+    ``due_ts`` is None while it waits: for its cook to start or, with
+    ``before_end``, for a prediction to count back from.
+    """
 
     id: str
     description: str
@@ -59,6 +71,8 @@ class CookTimer:
     probe: int | None = None        # slot it belongs to; None = the whole cook
     actions: list | None = None     # raw action config, as given
     user_id: str | None = None      # who added it; the actions run as this user
+    before_end: bool = False        # delay_s counts back from the predicted end
+    started: bool = False           # its cook has started
     due_ts: float | None = None
     fired_ts: float | None = None
     action_failed: bool = False
@@ -66,7 +80,10 @@ class CookTimer:
     @classmethod
     def from_dict(cls, data: dict) -> CookTimer:
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        timer = cls(**{k: v for k, v in data.items() if k in known})
+        # Stored by 0.13.0-0.13.2, where every started timer had a due time
+        timer.started = timer.started or timer.due_ts is not None
+        return timer
 
 
 def _entity_ids(action) -> list[str]:
@@ -100,6 +117,21 @@ def describe_action(actions: list | None) -> dict | None:
     }
 
 
+def _trusted_from(predictor) -> float:
+    """When a cook's predictions are good enough to set a timer off (0 = now)."""
+    readings = predictor.readings
+    if not readings:
+        return 0
+    trusted_from = readings[0][0] + TIMER_END_MIN_COOK_S
+    if readings[-1][0] >= trusted_from:
+        return 0
+    # From the lowest reading: a probe is often still warm when it goes in
+    lowest = min(r[1] for r in readings)
+    if readings[-1][1] - lowest >= TIMER_END_MIN_PROGRESS * (predictor.target_temp - lowest):
+        return 0
+    return trusted_from
+
+
 class CookTimers:
     """The timers of one CookMonitor."""
 
@@ -124,6 +156,7 @@ class CookTimers:
                 "description": t.description,
                 "probe": t.probe,
                 "delay_s": round(t.delay_s),
+                "before_end": t.before_end,
                 "due_ts": round(t.due_ts) if t.due_ts is not None else None,
                 "finished": t.fired_ts is not None,
                 "action": describe_action(t.actions),
@@ -141,6 +174,7 @@ class CookTimers:
         probe: int | None = None,
         actions: list | None = None,
         user_id: str | None = None,
+        before_end: bool = False,
     ) -> CookTimer:
         """Add a timer: running if its cook is, else planned."""
         if probe is not None and not self._monitor.probe_configured(probe):
@@ -169,6 +203,7 @@ class CookTimers:
             probe=probe,
             actions=actions or None,
             user_id=user_id,
+            before_end=before_end,
         )
         self._timers.append(timer)
         if self._cooking(timer):
@@ -199,20 +234,77 @@ class CookTimers:
     def cook_started(self) -> None:
         """Start the planned timers whose cook is now running."""
         for timer in self._timers:
-            if timer.due_ts is None and self._cooking(timer):
+            if not timer.started and self._cooking(timer):
                 self._begin(timer)
 
     def cook_stopped(self) -> None:
         """Drop started timers whose cook has ended; planned ones stay."""
-        for timer in [t for t in self._timers if t.due_ts is not None]:
+        for timer in [t for t in self._timers if t.started]:
             if not self._cooking(timer):
                 self._drop(timer)
+
+    def follow_end(self) -> None:
+        """Move the timers that count back from the end to the latest prediction."""
+        if self._start_unsub is not None:
+            return   # Home Assistant is still starting: actions could not run yet
+        for timer in list(self._timers):
+            if timer.before_end and timer.started and timer.fired_ts is None:
+                self._aim(timer)
 
     def _cooking(self, timer: CookTimer) -> bool:
         monitor = self._monitor
         if timer.probe is None or monitor.probe_mode == PROBE_MODE_COMBINED:
             return monitor.active
         return timer.probe < len(monitor.probe_active) and monitor.probe_active[timer.probe]
+
+    def _predicted_end(self, timer: CookTimer) -> tuple[float | None, bool, float]:
+        """(when its cook reaches the target, whether it already has, the moment
+        from which that prediction is trusted)."""
+        monitor = self._monitor
+        combined = monitor.probe_mode == PROBE_MODE_COMBINED
+        slots = (
+            [i for i, active in enumerate(monitor.probe_active) if active]
+            if timer.probe is None or combined
+            else [timer.probe]
+        )
+        results = {i: monitor.predictors[i].predict() for i in slots}
+        if not results:
+            return None, False, 0
+        # Separate pieces of meat: the last one to finish is unknown while one of
+        # them has no prediction yet.  Combined follows what the card shows.
+        if not combined and any(r.phase == "collecting" for r in results.values()):
+            return None, False, 0
+        driver, phase = combined_driver(
+            results,
+            {i: monitor.predictors[i].current_temp for i in slots},
+            monitor._last_reading_ts,
+            time.time(),
+        )
+        return (
+            results[driver].eta_timestamp,
+            phase == "done",
+            _trusted_from(monitor.predictors[driver]),
+        )
+
+    def _aim(self, timer: CookTimer) -> None:
+        """Set a before-the-end timer to the current prediction."""
+        end, done, trusted_from = self._predicted_end(timer)
+        now = time.time()
+        if done:
+            due = now
+        elif end is None:
+            due = None
+        else:
+            # A prediction that suddenly puts the timer in the past gets
+            # TIMER_END_SETTLE seconds to prove itself: it may be a blip.
+            settled = now + TIMER_END_SETTLE
+            if timer.due_ts is not None:
+                settled = min(settled, timer.due_ts)
+            due = max(end - timer.delay_s, settled, trusted_from)
+        timer.due_ts = due
+        self._disarm(timer)
+        if due is not None:
+            self._arm(timer)
 
     # ── Restart ──────────────────────────────────────────────────────────
 
@@ -224,6 +316,9 @@ class CookTimers:
             except TypeError:
                 _LOGGER.warning("Ignoring an unreadable stored timer")
                 continue
+            if timer.before_end and timer.fired_ts is None:
+                # The prediction predates the restart: wait for a new reading
+                timer.due_ts = None
             if timer.probe is None or self._monitor.probe_configured(timer.probe):
                 self._timers.append(timer)
 
@@ -262,6 +357,10 @@ class CookTimers:
     # ── Running ──────────────────────────────────────────────────────────
 
     def _begin(self, timer: CookTimer) -> None:
+        timer.started = True
+        if timer.before_end:
+            self._aim(timer)
+            return
         timer.due_ts = time.time() + timer.delay_s
         self._arm(timer)
 
@@ -277,6 +376,9 @@ class CookTimers:
 
     def _drop(self, timer: CookTimer) -> None:
         self._timers.remove(timer)
+        self._disarm(timer)
+
+    def _disarm(self, timer: CookTimer) -> None:
         unsub = self._unsubs.pop(timer.id, None)
         if unsub is not None:
             unsub()

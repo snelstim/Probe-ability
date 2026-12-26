@@ -17,6 +17,7 @@ from test_auto_stop import CLOCK, HOUR
 from test_probe_slots import CONTIGUOUS, FakeStore, HomeAssistantError, check, const
 
 from probe_ability import timers
+from probe_ability.predictor import PredictionResult
 
 timers.time = CLOCK
 timers.async_call_later = CLOCK.call_later
@@ -195,6 +196,126 @@ def test_restart() -> None:
     check("a planned timer survives while idle", names(m) == ["planned"] and not m.active)
 
 
+def predict(m, *minutes) -> None:
+    """A new prediction per probe: minutes left, None, "done" or "collecting"."""
+    for predictor, left in zip(m.predictors, minutes):
+        if isinstance(left, str):
+            result = PredictionResult(phase=left, eta_timestamp=CLOCK.now if left == "done" else None)
+        elif left is None:
+            result = PredictionResult(phase="stall")
+        else:
+            result = PredictionResult(phase="heating", time_remaining_seconds=left * 60,
+                                      eta_timestamp=CLOCK.now + left * 60)
+        predictor.predict = lambda result=result: result
+    m.timers.follow_end()
+
+
+def due_in(m) -> list:
+    """Minutes until each timer, None while it waits."""
+    return [t["due_ts"] and round((t["due_ts"] - CLOCK.now) / 60, 1) for t in m.timers.as_attributes()]
+
+
+def test_before_end() -> None:
+    print("before the end")
+    hass, m = monitor()
+    m.timers.add(HOUR / 2, "Light grill", before_end=True)
+    m.start_cook(target_temp=60)
+    check("waits for a prediction", due_in(m) == [None])
+    predict(m, 90, 120)
+    check("counts back from the slowest probe", due_in(m) == [90])
+    predict(m, 90, 200)
+    check("moves later", due_in(m) == [170])
+    predict(m, 90, 100)
+    check("and earlier", due_in(m) == [70])
+    predict(m, None, None)
+    CLOCK.advance(3 * HOUR)
+    check("no prediction, no reminder", due_in(m) == [None] and not hass.events)
+    predict(m, 40, 40)
+    CLOCK.advance(9 * 60)
+    predict(m, 31, 31)
+    CLOCK.advance(61)
+    check("goes off half an hour before the end", len(hass.events) == 1)
+    predict(m, 300, 300)
+    CLOCK.advance(5 * HOUR)
+    check("only once", len(hass.events) == 1)
+
+    hass, m = monitor()
+    m.start_cook(target_temp=60)
+    m.timers.add(HOUR / 2, "x", before_end=True)
+    predict(m, 120, 120)
+    predict(m, 10, 10)
+    CLOCK.advance(30)
+    predict(m, 119, 119)
+    CLOCK.advance(120)
+    check("a blip in the prediction does not set it off", not hass.events and due_in(m) == [87])
+    predict(m, 10, 10)
+    CLOCK.advance(30)
+    predict(m, 9.5, 9.5)
+    CLOCK.advance(31)
+    check("a prediction that stays low does, after a minute", len(hass.events) == 1)
+
+    for label, temps, waits in (
+        ("the first predictions are not trusted", (20, 19, 25), True),
+        ("unless the meat is well on its way", (20, 19, 40), False),
+    ):
+        hass, m = monitor()
+        m.start_cook(target_temp=60)
+        m.timers.add(HOUR / 2, "x", before_end=True)
+        for temp in temps:
+            for predictor in m.predictors:
+                predictor.add_reading(CLOCK.now, temp, 120)
+            CLOCK.advance(60)
+        predict(m, 20, 20)
+        CLOCK.advance(120)
+        check(label, bool(hass.events) != waits, str(due_in(m)))
+        if waits:
+            predict(m, 300, 300)
+            check("  and a later one replaces them", due_in(m) == [270])
+
+    hass, m = monitor()
+    m.start_cook(target_temp=60)
+    m.timers.add(HOUR / 2, "x", before_end=True, actions=SET_SMOKER)
+    predict(m, "done", "done")
+    CLOCK.advance(0)
+    check("target reached without a prediction: at once, with its action", m.ran == ["x"])
+
+    hass, m = monitor()
+    m.start_cook(target_temp=60)
+    m.timers.add(HOUR / 2, "x", before_end=True)
+    m.stop_cook()
+    check("stopping the cook drops one still waiting", not names(m))
+
+    hass, m = monitor()
+    for probe in (0, 1):
+        m.start_cook(target_temp=60, probe_index=probe, probe_mode=INDIVIDUAL)
+    m.timers.add(HOUR / 2, "one", probe=0, before_end=True)
+    m.timers.add(HOUR / 2, "all", before_end=True)
+    predict(m, 60, "collecting")
+    check("individual: one probe's own end; the whole cook waits for all", due_in(m) == [30, None])
+    predict(m, 60, 100)
+    check("then takes the last", due_in(m) == [30, 70])
+    m.stop_cook(probe_index=1)
+    check("or the last one left", due_in(m) == [30, 30])
+
+    hass, m = monitor()
+    m.start_cook(target_temp=60)
+    m.timers.add(HOUR / 2, "x", before_end=True, actions=SET_SMOKER)
+    predict(m, 60, 60)
+    asyncio.run(m.async_save())
+    FakeStore.preset = FakeStore.saved
+    m.async_stop()
+    CLOCK.advance(HOUR)
+    try:
+        hass, m = monitor(keep_clock=True)
+        asyncio.run(m.async_load())
+    finally:
+        FakeStore.preset = None
+    CLOCK.advance(1)
+    check("after a restart it waits for a new prediction", names(m) == ["x"] and not hass.events)
+    predict(m, 45, 45)
+    check("and follows that", due_in(m) == [15])
+
+
 def test_input() -> None:
     print("input")
     _, m = monitor()
@@ -217,5 +338,6 @@ if __name__ == "__main__":
     test_stopping()
     test_finishing()
     test_restart()
+    test_before_end()
     test_input()
     print(f"\nAll {fakes.PASSED} checks passed")

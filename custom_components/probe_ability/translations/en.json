@@ -175,11 +175,17 @@
         "timer_new": "New timer",
         "timer_what": "What to do",
         "timer_what_hint": "e.g. Flip the meat",
+        "timer_when": "When",
+        "timer_when_after": "After a set time",
+        "timer_when_before": "Before the cook ends",
         "timer_after": "After",
+        "timer_before": "Before",
         "timer_hours": "hours",
         "timer_minutes": "minutes",
         "timer_from_now": "Counts from now.",
         "timer_from_start": "Starts counting when the cook starts.",
+        "timer_from_end": "Counts back from when the target temperature is predicted to be reached, and moves along with that prediction. With less time left than this, it goes off soon after.",
+        "timer_far_warning": "More than 30 minutes ahead, the prediction is often far off. This timer can go off much too early or too late.",
         "timer_for": "For",
         "timer_whole_cook": "The whole cook",
         "timer_then": "Then also",
@@ -193,6 +199,7 @@
         "timer_no_entities": "Home Assistant has nothing suitable for this.",
         "timer_value": "New value",
         "timer_planned": "{time} after the start",
+        "timer_planned_end": "{time} before the end",
         "timer_at": "at {time}",
         "timer_due": "Timer finished at {time}",
         "timer_action_failed": "The action did not run. Check it yourself.",
@@ -385,6 +392,10 @@
         "duration": {
           "name": "Duration",
           "description": "How long until the timer finishes."
+        },
+        "before_end": {
+          "name": "Before the end",
+          "description": "Count the duration back from the moment the cook is predicted to reach its target. The timer moves along with the prediction."
         },
         "description": {
           "name": "Description",

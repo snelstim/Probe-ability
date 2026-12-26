@@ -634,14 +634,20 @@ function openTimerDialog(card) {
     <label class="pa-field">${t("timer_what")}
       <input name="description" maxlength="120" autocomplete="off" placeholder="${t("timer_what_hint")}">
     </label>
+    <label class="pa-field">${t("timer_when")}
+      <select name="when">
+        <option value="after">${t("timer_when_after")}</option>
+        <option value="before">${t("timer_when_before")}</option>
+      </select></label>
     <div>
       <div class="pa-row">
-        <label class="pa-field">${t("timer_after")} (${t("timer_hours")})
+        <label class="pa-field"><span><span data-direction>${t("timer_after")}</span> (${t("timer_hours")})</span>
           <input name="hours" type="number" inputmode="numeric" min="0" max="99" step="1" value="1"></label>
         <label class="pa-field">${t("timer_minutes")}
           <input name="minutes" type="number" inputmode="numeric" min="0" max="59" step="1" value="0"></label>
       </div>
       <div class="pa-hint" data-when style="margin-top:4px;"></div>
+      <div data-far role="status" style="margin-top:6px;font-size:0.85em;color:var(--warning-color,#ffa600);"></div>
     </div>
     ${perProbe ? `<label class="pa-field">${t("timer_for")}
       <select name="probe">
@@ -668,7 +674,19 @@ function openTimerDialog(card) {
   const entityState = () => hass.states[field("entity")?.value];
 
   // Same rule as the integration (CookTimers._cooking).
+  const beforeEnd = () => field("when").value === "before";
+  // Further from the end than this, the prediction is too rough to rely on.
+  const showFar = () => {
+    const minutes = Number(field("hours").value) * 60 + Number(field("minutes").value);
+    form.querySelector("[data-far]").textContent = beforeEnd() && minutes > 30 ? `⚠️ ${t("timer_far_warning")}` : "";
+  };
   const showWhen = () => {
+    showFar();
+    form.querySelector("[data-direction]").textContent = t(beforeEnd() ? "timer_before" : "timer_after");
+    if (beforeEnd()) {
+      form.querySelector("[data-when]").textContent = t("timer_from_end");
+      return;
+    }
     const live = card._hass.states[card._config.entity]?.attributes || {};
     const probe = field("probe")?.value;
     const running = probe && live.probe_mode === "individual"
@@ -707,11 +725,21 @@ function openTimerDialog(card) {
     showValue();
   };
   showWhen();
+  let ownTime = false;   // the user typed a time: keep it when switching
   form.addEventListener("change", (e) => {
     if (e.target.name === "then") showTarget();
     if (e.target.name === "entity") showValue();
     if (e.target.name === "probe") showWhen();
+    if (e.target.name === "hours" || e.target.name === "minutes") ownTime = true;
+    if (e.target.name === "when") {
+      if (!ownTime) {
+        field("hours").value = beforeEnd() ? 0 : 1;
+        field("minutes").value = beforeEnd() ? 30 : 0;
+      }
+      showWhen();
+    }
   });
+  form.addEventListener("input", showFar);
   form.querySelector("[data-close]").addEventListener("click", () => dialog.close());
 
   form.addEventListener("submit", async (e) => {
@@ -721,6 +749,7 @@ function openTimerDialog(card) {
     const seconds = Math.round((hours * 60 + minutes) * 60);
     if (!(hours >= 0 && minutes >= 0 && seconds > 0)) return fail(t("timer_err_duration"), "hours");
     const data = { duration: { seconds }, description: field("description").value.trim() };
+    if (beforeEnd()) data.before_end = true;
     if (field("probe")?.value) data.probe_index = Number(field("probe").value);
     const kind = field("then").value;
     if (kind) {
@@ -1399,12 +1428,13 @@ class CookPredictorCard extends HTMLElement {
       .map((x) => {
         const detail = [
           x.probe != null ? this._probeName(x.probe) : "",
+          x.due_ts && x.before_end ? t("timer_planned_end", { time: formatTime(x.delay_s / 60) }) : "",
           x.due_ts ? t("timer_at", { time: _clock(x.due_ts) }) : "",
           this._timerAction(x.action),
         ].filter(Boolean).join(" · ");
         const time = x.due_ts
           ? `<span data-timer-due="${x.due_ts}">${_timerLeft(x.due_ts)}</span>`
-          : t("timer_planned", { time: formatTime(x.delay_s / 60) });
+          : t(x.before_end ? "timer_planned_end" : "timer_planned", { time: formatTime(x.delay_s / 60) });
         return `
           <div style="display:flex;align-items:center;gap:8px;padding:6px 0;">
             <div style="flex:1;min-width:0;overflow-wrap:anywhere;">

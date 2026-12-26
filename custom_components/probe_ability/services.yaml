@@ -106,6 +106,13 @@ add_timer:
       example: "01:00:00"
       selector:
         duration:
+    before_end:
+      name: Before the end
+      description: Count the duration back from the moment the cook is predicted to reach its target. The timer moves along with the prediction.
+      required: false
+      default: false
+      selector:
+        boolean:
     description:
       name: Description
       description: What to do when the timer finishes.

@@ -56,6 +56,14 @@ MAX_TIMER_DESCRIPTION = 120
 # After a restart, a timer this many seconds overdue still reminds but no
 # longer runs its action.
 TIMER_ACTION_GRACE = 15 * 60
+# A timer set to go off before the predicted end waits this many seconds when
+# the prediction suddenly drops below it, in case it recovers.
+TIMER_END_SETTLE = 60
+# The first predictions of a cook can be hours too short, so such a timer does
+# not go off before the meat is this far from its start to its target
+# temperature, or this many seconds have passed.
+TIMER_END_MIN_PROGRESS = 0.4
+TIMER_END_MIN_COOK_S = 15 * 60
 
 # hass.data key of the CutLibrary (hass.data[DOMAIN] holds only monitors)
 DATA_CUTS = f"{DOMAIN}_cuts"

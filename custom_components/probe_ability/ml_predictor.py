@@ -2,7 +2,7 @@
 
 Two GradientBoostingRegressor ensembles (raw minutes / log-minutes) are compiled
 into ml_model_code.py and blended there on degrees-to-go, so score() returns
-plain minutes.  The shipped model was trained on 253 real cooks (Meater exports,
+plain minutes.  The shipped model was trained on 312 real cooks (Meater exports,
 Probe-ability exports and community-shared cooks); the README's "Prediction
 model" section carries the current numbers, and retrain.py in the
 probe-ability-training repository builds it.

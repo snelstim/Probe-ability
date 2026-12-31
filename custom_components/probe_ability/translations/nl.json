@@ -49,10 +49,13 @@
         "title": "Live Activities (Companion-app)",
         "description": "Toon een Live Activity op je telefoon terwijl een kook loopt: huidige temperatuur, voortgangsbalk en een aftelklok tot de geschatte eindtijd. Vereist de Home Assistant Companion-app op iOS 17.2+ of Android 16+, en Home Assistant 2026.7 of nieuwer voor iOS.{ha_version_note}",
         "data": {
-          "live_activity_targets": "Apparaten (notify.mobile_app_…-services)"
+          "live_activity_targets": "Apparaten (notify.mobile_app_…-services)",
+          "live_activity_show_ambient": "Toon omgevingstemperatuur"
         },
         "data_description": {
-          "live_activity_targets": "Eén Live Activity per geselecteerd apparaat. Laat leeg om uit te schakelen."
+          "live_activity_targets": "Eén Live Activity per geselecteerd apparaat. Laat leeg om uit te schakelen.",
+          "live_activity_show_ambient": "Voegt de ambient (pit / oven) temperatuur bij de sondetemperatuur.",
+          "timer_targets": "Deze telefoons krijgen een bericht als een kook timer klaar is. Laat leeg voor enkel een bericht in Home Assistant."
         }
       }
     }
@@ -142,7 +145,12 @@
         "layout_vertical": "Verticaal — gestapeld",
         "layout_horizontal": "Horizontaal — naast elkaar",
         "layout_grid": "Raster — 2 kolommen",
-        "ed_collapsible": "Inklapbare tegels — tik op een probe-kop om te openen of te sluiten"
+        "ed_collapsible": "Inklapbare tegels — tik op een probe-kop om te openen of te sluiten",
+        "no_signal": "Geen signaal",
+        "no_signal_probe": "Geen signaal van {name}",
+        "no_signal_ambient": "Geen signaal van de omgevingssensor",
+        "no_signal_detail": "Controleer de sensor, zijn stekker en de thermometer.",
+        "last_reading": "Laatste lezing {time}"
       }
     },
     "preset_category": {

@@ -80,7 +80,7 @@ The config flow is a one-time hardware setup. It does **not** ask for target tem
 | **Probe 1–4 name** | No | Optional display name for each probe, e.g. *Green* or *Red* for colour-coded probes. Shown on the card (tiles, buttons, temperature row), in Live Activities and in the auto-stop notification instead of "Probe N". Change any time via **⋮ → Reconfigure**. |
 | **Temperature unit** | No | Display unit for the card — Celsius (default) or Fahrenheit |
 | **Export cook data** | No | Save a CSV after every cook for local analysis/fine-tuning |
-| **Share anonymous cook data** | No | Opt-in: send completed cooks to improve the shared ML model (see [Anonymous data sharing](#anonymous-data-sharing)) |
+| **Share anonymous cook data** | No | Opt-in: send cooks that reached the target, or came within 12 °C of it, to improve the shared ML model (see [Anonymous data sharing](#anonymous-data-sharing)) |
 | **Live Activities** | No | Set after setup via **⋮ → Configure**: pick the phones that get a cook-progress Live Activity (see [Live Activities](#live-activities-companion-app)) |
 
 > **Tip:** All sensor entities must have the `temperature` device class. The entity selector in the config flow filters for this automatically.
@@ -660,7 +660,9 @@ df = pd.read_csv("cook_20260425_183000_probe1.csv", comment="#")
 
 ## Anonymous data sharing
 
-Enable **Share anonymous cook data** in the config flow to automatically send completed cooks to a shared dataset used to retrain the ML model. This is entirely opt-in and off by default.
+Enable **Share anonymous cook data** in the config flow to automatically send your cooks to a shared dataset used to retrain the ML model. This is entirely opt-in and off by default.
+
+**Which cooks are sent:** when you stop a cook, each probe whose highest temperature reached the target, or came within 12 °C (22 °F) of it, is sent. The margin is there because meat is often taken off the heat early and finishes while resting, with the probe already out. It also means that a cook you stopped early is sent if it got that close. The data says whether the target was reached.
 
 **What is sent:**
 - Cook name, target temperature, duration
@@ -672,7 +674,7 @@ Enable **Share anonymous cook data** in the config flow to automatically send co
 - Your Home Assistant URL
 - Any device or user identifiers
 - The names of [your own cuts](#your-own-meat-cuts) (the built-in cut or category is sent instead)
-- Incomplete cooks (only cooks where the probe reached the target temperature are shared)
+- Cooks that stayed more than 12 °C (22 °F) below the target temperature
 
 Shared rows carry the cook name, target, whether it was reached, ambient median, duration, the (downsampled) readings and — from v0.10.4 — the target history plus, when a rest was detected, the pull temperature and rest peak. Data is sent via an INSERT-only REST API secured with Row Level Security — anonymous clients can insert rows but cannot read, modify, or delete any data.
 

@@ -1561,10 +1561,11 @@ class CookPredictorCard extends HTMLElement {
   }
 
   // Display name for probe i (0-based): the name configured in the
-  // integration, else the localised "Probe N".
+  // integration, else the localised "Probe N".  Escaped: every caller puts it
+  // into markup.
   _probeName(i) {
     const n = this._probeNames && this._probeNames[i];
-    return typeof n === "string" && n.trim() ? n.trim() : t("probe_n", { n: i + 1 });
+    return typeof n === "string" && n.trim() ? _esc(n.trim()) : t("probe_n", { n: i + 1 });
   }
 
   // Persistent display mode for the SVG timer (countdown vs temp-up)
@@ -1679,7 +1680,7 @@ class CookPredictorCard extends HTMLElement {
       this._html = `
         <ha-card header="Probe-ability">
           <div style="padding:16px;color:var(--error-color);">
-            ${t("entity_not_found", { entity })}
+            ${t("entity_not_found", { entity: _esc(entity) })}
           </div>
         </ha-card>`;
       return;
@@ -3314,7 +3315,7 @@ class CookPredictorCard extends HTMLElement {
             <div style="font-size:0.75em;color:var(--secondary-text-color);text-align:right;line-height:1.6;">
               ${pd.active
                 ? `${probePresetName
-                     ? `<div style="font-weight:500;color:var(--primary-text-color);">${probePresetName}</div>`
+                     ? `<div style="font-weight:500;color:var(--primary-text-color);">${_esc(probePresetName)}</div>`
                      : ""}
                    <div>${pd.targetTemp != null ? `${_toDisp(pd.targetTemp, this._tempUnit || "C")}${_unitLabel(this._tempUnit || "C")}` : "?"}${showPhaseDetail && confDots
                      ? `<span style="margin-left:6px;letter-spacing:2px;">${confDots}</span>${indivModelBadge}`
@@ -3409,7 +3410,7 @@ class CookPredictorCard extends HTMLElement {
               style="color:var(--success-color);--mdc-icon-size:64px;margin-bottom:12px;"></ha-icon>
             <div style="font-size:1.4em;font-weight:600;margin-bottom:4px;">${t("cook_complete")}</div>
             ${attrs.message && attrs.message.startsWith("Rested")
-              ? `<div style="font-size:1em;color:${attrs.message.includes("below target") ? "var(--warning-color)" : "var(--success-color)"};">${attrs.message}</div>`
+              ? `<div style="font-size:1em;color:${attrs.message.includes("below target") ? "var(--warning-color)" : "var(--success-color)"};">${_esc(attrs.message)}</div>`
               : `<div style="font-size:1em;color:var(--success-color);">${t("target_temp_reached")}</div>`}
           </div>
           ${this._renderTempsRow(attrs)}

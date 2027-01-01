@@ -285,8 +285,8 @@ class CookTimeRemainingSensor(CookPredictorSensorBase):
         if idx == 0:
             try:
                 from .ml_predictor import ml_predictor  # noqa: PLC0415
-                # _load() imports ml_model_code — succeeds if the file is present
-                attrs["ml_available"] = ml_predictor._load()
+                # Already loaded by async_setup_entry; this only reads the outcome
+                attrs["ml_available"] = ml_predictor.load()
             except Exception:  # noqa: BLE001
                 attrs["ml_available"] = False
 

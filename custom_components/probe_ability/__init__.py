@@ -66,6 +66,7 @@ from .const import (
 )
 from .cuts import CutLibrary
 from .live_activity import LiveActivityManager
+from .ml_predictor import ml_predictor
 from .predictor import CookPredictor
 from .texts import Texts
 from .timers import CookTimers
@@ -126,6 +127,10 @@ async def _async_load_texts(hass: HomeAssistant) -> Texts:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Probe-ability from a config entry."""
+    # Importing the compiled model (about 0.6 MB) blocks, so do it off the event
+    # loop and before anything asks for a prediction.
+    await hass.async_add_import_executor_job(ml_predictor.load)
+
     monitor = CookMonitor(hass, entry, await _async_load_texts(hass))
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = monitor
 
@@ -1013,22 +1018,24 @@ class CookMonitor:
         probe_mode = self.probe_mode
         t0 = readings[0][0]
 
-        # Replay predictions: feed readings one-by-one into a fresh predictor
-        # to reproduce the live estimates shown on the card.
-        replay = CookPredictor(target_temp=target_temp)
-        replay.cook_name = cook_name   # the meat encoding shapes the ML estimate
-        predicted: list[tuple[float | None, str | None]] = []
-        for ts, internal, ambient in readings:
-            replay.add_reading(ts, internal, ambient)
-            result = replay.predict()
-            predicted.append((
-                round(result.time_remaining_seconds, 1)
-                if result.time_remaining_seconds is not None
-                else None,
-                result.confidence,
-            ))
-
+        # Runs in the executor: the replay evaluates the model for every reading,
+        # which takes far too long for the event loop.
         def _write() -> None:
+            # Replay predictions: feed readings one-by-one into a fresh predictor
+            # to reproduce the live estimates shown on the card.
+            replay = CookPredictor(target_temp=target_temp)
+            replay.cook_name = cook_name   # the meat encoding shapes the ML estimate
+            predicted: list[tuple[float | None, str | None]] = []
+            for ts, internal, ambient in readings:
+                replay.add_reading(ts, internal, ambient)
+                result = replay.predict()
+                predicted.append((
+                    round(result.time_remaining_seconds, 1)
+                    if result.time_remaining_seconds is not None
+                    else None,
+                    result.confidence,
+                ))
+
             os.makedirs(export_dir, exist_ok=True)
             with open(filepath, "w", newline="", encoding="utf-8") as fh:
                 fh.write("# probe_ability_export_version: 5\n")

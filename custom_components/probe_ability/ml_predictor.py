@@ -379,18 +379,25 @@ class MLPredictor:
         self._score_fn = None
         self._load_attempted = False
 
-    def _load(self) -> bool:
+    def load(self) -> bool:
+        """Import the compiled model once; True when it is available.
+
+        Blocks while reading the file: async_setup_entry calls this in the
+        import executor, after which it only returns the outcome.
+        """
         if self._score_fn is not None:
             return True
         if self._load_attempted:
             return False
-        self._load_attempted = True
         try:
             from .ml_model_code import score  # noqa: PLC0415
             self._score_fn = score
             _LOGGER.info("Probe-ability: ML model loaded (pure-Python, no scikit-learn required)")
             return True
         except Exception as exc:  # noqa: BLE001
+            # Only set on failure: two entries setting up at once both wait for
+            # the import instead of one of them concluding there is no model.
+            self._load_attempted = True
             _LOGGER.warning("Probe-ability: ML model unavailable (%s) — using physics model", exc)
             return False
 
@@ -406,7 +413,7 @@ class MLPredictor:
         ``readings`` is the full list of (timestamp, internal_temp, ambient_temp)
         tuples collected so far for this cook.
         """
-        if not self._load():
+        if not self.load():
             return None
         try:
             feats = _build_features(readings, target_temp, cook_name, start_temp)

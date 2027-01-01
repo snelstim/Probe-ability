@@ -2825,6 +2825,14 @@ class CookPredictorCard extends HTMLElement {
       .filter((i) => i >= 0);
     const allLost = running.length > 0 && running.every((i) => signal.lost.has(i));
     const timeRemaining = allLost || isNaN(_tr) || _tr < 0 ? null : _tr;
+    // The cook is done when its last probe is, so the temperature ring shows the
+    // coolest probe that still counts.  A probe without signal keeps its last
+    // reading and would hold the ring down; it is skipped unless all are lost.
+    const coolest = running
+      .filter((i) => allLost || !signal.lost.has(i))
+      .map((i) => ({ i, temp: attrs[i === 0 ? "current_temp" : `current_temp_${i + 1}`] }))
+      .filter((p) => p.temp != null)
+      .reduce((min, p) => (min && min.temp <= p.temp ? min : p), null);
     const phase = attrs.phase || "heating";
     const confidence = attrs.confidence || "low";
     const phaseColor = { heating: "var(--warning-color)", stall: "var(--error-color)", finishing: "var(--success-color)", unreachable: "var(--error-color)" }[phase] || "var(--primary-color)";
@@ -2844,10 +2852,14 @@ class CookPredictorCard extends HTMLElement {
     let progress = 0;
     let centerPrimary = "—";
     let centerSecondary = "";
+    let ringProbe = "";   // whose temperature the ring shows, with several probes
 
     const _unit = this._tempUnit || "C";
     if (timerMode === "tempup") {
-      const cur = attrs.current_temp;
+      const cur = coolest ? coolest.temp : null;
+      if (coolest && (attrs.probe_active || []).filter(Boolean).length > 1) {
+        ringProbe = this._probeName(coolest.i);
+      }
       const tgt = attrs.target_temp;
       progress = (cur != null && tgt > 0) ? Math.min(cur / tgt, 1) : 0;
       centerPrimary = cur != null ? `${_toDisp(cur, _unit)}${_unitLabel(_unit)}` : "—";
@@ -2899,7 +2911,7 @@ class CookPredictorCard extends HTMLElement {
     const nextLabel = timerMode === "countdown" ? t("switch_to_temp") : t("switch_to_countdown");
     const combinedPresetName = this._getActivePresetName("combined");
 
-    // Ring (the default) or the history graph; combined mode follows probe 1.
+    // Ring (the default) or the history graph.
     const ringHtml = `
           <div id="cp-ring-container"
             title="${nextLabel}"
@@ -2931,6 +2943,7 @@ class CookPredictorCard extends HTMLElement {
                 ${timerMode === "countdown" ? t("tap_for_temp") : t("tap_for_time")}
               </text>
             </svg>
+            ${ringProbe ? `<div style="font-size:0.95em;font-weight:500;margin-top:2px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;">${ringProbe}</div>` : ""}
             ${etaDisplay ? `<div style="font-size:0.95em;color:var(--secondary-text-color);margin-top:2px;">${t("done_at", { eta: etaDisplay })}</div>` : ""}
           </div>`;
     // Combined mode's countdown is the slowest probe's, so the graph follows that probe.

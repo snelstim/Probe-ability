@@ -209,7 +209,7 @@ You can cancel during this phase.
 Once enough data is collected:
 
 - The card shows a circular ring timer with the time remaining
-- **Tap the ring** to toggle between **countdown** (ring drains as time passes) and **temperature** (ring fills as temperature rises toward target). A faint hint inside the ring shows which mode you're in.
+- **Tap the ring** to toggle between **countdown** (ring drains as time passes) and **temperature** (ring fills as temperature rises toward target). A faint hint inside the ring shows which mode you're in. With several probes in combined mode, the temperature is that of the coolest probe still cooking, named under the ring.
 - Current internal and ambient temperatures, heating rate, ETA, cook phase, and confidence level are displayed
 - When the meat approaches the pull temperature, a **prominent warning** appears telling you to remove it from heat now
 - Once the cooker's ambient temperature collapses for good (the meat is off the heat) the card switches to **Resting**, tracks the carryover rise, and finishes the cook at its peak — *Rested — peaked at 78.6°C, 3.4°C below target* — so a rest that lands short still completes instead of waiting forever. A brief lid/door dip is ignored, and a probe pulled out with the meat is not mistaken for a rest.

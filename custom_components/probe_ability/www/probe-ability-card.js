@@ -619,6 +619,32 @@ function _timerActionConfig(kind, entityId, value) {
   return { action: `homeassistant.turn_${kind}`, target };
 }
 
+// What a timer can wait for besides a time; keys as in the integration.
+// Texts for the list, the alert and the form.
+const _TIMER_EVENTS = {
+  temperature: {
+    row: (v) => t("timer_on_temperature", v), due: (v) => t("timer_due_temperature", v),
+    option: () => t("timer_when_temperature"), hint: () => t("timer_hint_temperature"),
+  },
+  stall: {
+    row: () => t("timer_on_stall"), due: (v) => t("timer_due_stall", v),
+    option: () => t("timer_when_stall"),
+    hint: (unit) => t("timer_hint_stall", { temp: `${_toDisp(55, unit)}${_unitLabel(unit)}` }),
+  },
+  pull: {
+    row: () => t("timer_on_pull"), due: (v) => t("timer_due_pull", v),
+    option: () => t("timer_when_pull"), hint: () => t("timer_hint_pull"),
+  },
+  done: {
+    row: () => t("timer_on_done"), due: (v) => t("timer_due_done", v),
+    option: () => t("timer_when_done"), hint: () => t("timer_hint_done"),
+  },
+  unreachable: {
+    row: () => t("timer_on_unreachable"), due: (v) => t("timer_due_unreachable", v),
+    option: () => t("timer_when_unreachable"), hint: () => t("timer_hint_unreachable"),
+  },
+};
+
 function openTimerDialog(card) {
   const hass = card._hass;
   const attrs = hass.states[card._config.entity]?.attributes || {};
@@ -626,6 +652,7 @@ function openTimerDialog(card) {
   const slots = card._slotSensors(count, card._entityProbeIndex(attrs)).map(({ idx }) => idx);
   const mode = attrs.active ? attrs.probe_mode : card._probeMode;
   const perProbe = mode === "individual" && slots.length > 1;
+  const unit = card._tempUnit || "C";
 
   const dialog = _openDialog(card);
   const form = dialog.querySelector("form");
@@ -638,9 +665,12 @@ function openTimerDialog(card) {
       <select name="when">
         <option value="after">${t("timer_when_after")}</option>
         <option value="before">${t("timer_when_before")}</option>
+        ${Object.entries(_TIMER_EVENTS).map(([id, e]) => `<option value="${id}">${e.option()}</option>`).join("")}
       </select></label>
+    <label class="pa-field" data-temp>${t("timer_temperature", { unit: _unitLabel(unit) })}
+      <input name="temperature" type="number" inputmode="decimal" step="any"></label>
     <div>
-      <div class="pa-row">
+      <div class="pa-row" data-time>
         <label class="pa-field"><span><span data-direction>${t("timer_after")}</span> (${t("timer_hours")})</span>
           <input name="hours" type="number" inputmode="numeric" min="0" max="99" step="1" value="1"></label>
         <label class="pa-field">${t("timer_minutes")}
@@ -675,6 +705,8 @@ function openTimerDialog(card) {
 
   // Same rule as the integration (CookTimers._cooking).
   const beforeEnd = () => field("when").value === "before";
+  const event = () => _TIMER_EVENTS[field("when").value];
+  const isTemp = () => field("when").value === "temperature";
   // Further from the end than this, the prediction is too rough to rely on.
   const showFar = () => {
     const minutes = Number(field("hours").value) * 60 + Number(field("minutes").value);
@@ -682,6 +714,12 @@ function openTimerDialog(card) {
   };
   const showWhen = () => {
     showFar();
+    form.querySelector("[data-time]").style.display = event() ? "none" : "";
+    form.querySelector("[data-temp]").style.display = isTemp() ? "" : "none";
+    if (event()) {
+      form.querySelector("[data-when]").textContent = event().hint(unit);
+      return;
+    }
     form.querySelector("[data-direction]").textContent = t(beforeEnd() ? "timer_before" : "timer_after");
     if (beforeEnd()) {
       form.querySelector("[data-when]").textContent = t("timer_from_end");
@@ -747,9 +785,19 @@ function openTimerDialog(card) {
     const fail = (message, name) => { error.textContent = message; field(name)?.focus(); };
     const hours = Number(field("hours").value), minutes = Number(field("minutes").value);
     const seconds = Math.round((hours * 60 + minutes) * 60);
-    if (!(hours >= 0 && minutes >= 0 && seconds > 0)) return fail(t("timer_err_duration"), "hours");
-    const data = { duration: { seconds }, description: field("description").value.trim() };
-    if (beforeEnd()) data.before_end = true;
+    const data = { description: field("description").value.trim() };
+    if (isTemp()) {
+      const temp = parseFloat(field("temperature").value);
+      const min = _toDisp(-30, unit), max = _toDisp(300, unit);
+      if (isNaN(temp) || temp < min || temp > max) return fail(t("timer_err_temperature", { min, max }), "temperature");
+      data.temperature = _fromDisp(temp, unit);
+    } else if (event()) {
+      data.event = field("when").value;
+    } else {
+      if (!(hours >= 0 && minutes >= 0 && seconds > 0)) return fail(t("timer_err_duration"), "hours");
+      data.duration = { seconds };
+      if (beforeEnd()) data.before_end = true;
+    }
     if (field("probe")?.value) data.probe_index = Number(field("probe").value);
     const kind = field("then").value;
     if (kind) {
@@ -1399,6 +1447,17 @@ class CookPredictorCard extends HTMLElement {
     return t("timer_action_other");
   }
 
+  _timerTemp(x) {
+    const unit = this._tempUnit || "C";
+    return `${Math.round(_toDisp(Number(x.temp_c), unit) * 10) / 10}${_unitLabel(unit)}`;
+  }
+
+  // Why and when a finished timer went off.
+  _timerDue(x) {
+    const vars = { time: _clock(x.due_ts), temp: this._timerTemp(x) };
+    return (_TIMER_EVENTS[x.event]?.due || ((v) => t("timer_due", v)))(vars);
+  }
+
   // Finished timers, at the top of the card until dismissed.
   _timerAlerts(attrs) {
     return this._timers(attrs).filter((x) => x.finished).map((x) => {
@@ -1410,7 +1469,7 @@ class CookPredictorCard extends HTMLElement {
           <ha-icon icon="mdi:bell-ring" style="color:var(--primary-color);--mdc-icon-size:26px;flex-shrink:0;"></ha-icon>
           <div style="flex:1;min-width:0;overflow-wrap:anywhere;">
             <div style="font-size:1em;font-weight:700;">${_esc(x.description)}</div>
-            <div style="font-size:0.78em;color:var(--secondary-text-color);margin-top:1px;">${t("timer_due", { time: _clock(x.due_ts) })}${probe}</div>
+            <div style="font-size:0.78em;color:var(--secondary-text-color);margin-top:1px;">${this._timerDue(x)}${probe}</div>
             ${x.action_failed ? `<div style="font-size:0.78em;color:var(--error-color);margin-top:1px;">${t("timer_action_failed")}</div>` : ""}
           </div>
           <button data-pa-action="timer-remove" data-timer-id="${_esc(x.id)}"
@@ -1432,7 +1491,9 @@ class CookPredictorCard extends HTMLElement {
           x.due_ts ? t("timer_at", { time: _clock(x.due_ts) }) : "",
           this._timerAction(x.action),
         ].filter(Boolean).join(" · ");
-        const time = x.due_ts
+        const event = _TIMER_EVENTS[x.event];
+        const time = event ? event.row({ temp: this._timerTemp(x) })
+          : x.due_ts
           ? `<span data-timer-due="${x.due_ts}">${_timerLeft(x.due_ts)}</span>`
           : t(x.before_end ? "timer_planned_end" : "timer_planned", { time: formatTime(x.delay_s / 60) });
         return `

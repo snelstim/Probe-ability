@@ -62,6 +62,7 @@ from .const import (
     SUPABASE_KEY,
     SUPABASE_URL,
     TARGET_REACHED_TOLERANCE_C,
+    TIMER_EVENTS,
     display_unit,
 )
 from .cuts import CutLibrary
@@ -283,12 +284,14 @@ def _register_services(hass: HomeAssistant) -> None:
                 translation_domain=DOMAIN, translation_key="no_instance"
             )
         monitor.timers.add(
-            call.data["duration"].total_seconds(),
+            call.data["duration"].total_seconds() if "duration" in call.data else 0,
             description=call.data.get("description", ""),
             probe=call.data.get("probe_index"),
             actions=call.data.get("actions"),
             user_id=call.context.user_id,
             before_end=call.data["before_end"],
+            event=call.data.get("event"),
+            temp_c=call.data.get("temperature"),
         )
 
     async def handle_remove_timer(call: ServiceCall) -> None:
@@ -359,7 +362,12 @@ def _register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("entry_id"): cv.string,
-                vol.Required("duration"): cv.positive_time_period,
+                # Exactly one of duration, event and temperature (see CookTimers.add)
+                vol.Optional("duration"): cv.positive_time_period,
+                vol.Optional("event"): vol.In(TIMER_EVENTS),
+                vol.Optional("temperature"): vol.All(
+                    vol.Coerce(float), vol.Range(min=-30, max=300)
+                ),
                 vol.Optional("before_end", default=False): cv.boolean,
                 vol.Optional("description", default=""): cv.string,
                 vol.Optional("probe_index"): vol.All(
@@ -963,7 +971,7 @@ class CookMonitor:
             self._probe_gone[i] = None
 
         self.timers.cook_stopped()
-        self.timers.follow_end()   # without a stopped probe the rest may end sooner
+        self.timers.follow_cook()   # without a stopped probe the rest may end sooner
         # Stop listening only when all probes are idle
         if not self.active:
             self._stop_listening()
@@ -1174,7 +1182,7 @@ class CookMonitor:
             if i < len(self.predictors):
                 self.predictors[i].target_temp = target_temp
                 self.probe_target[i] = target_temp
-        self.timers.follow_end()
+        self.timers.follow_cook()
         self._notify_entities()
         self.live_activity.refresh(self, force=True)
 
@@ -1256,7 +1264,7 @@ class CookMonitor:
             reading_added = True
 
         if reading_added:
-            self.timers.follow_end()
+            self.timers.follow_cook()
         self._notify_entities()
         # Only re-evaluate the Live Activity when a probe reading was actually
         # recorded — this handler also fires for every ambient sensor change.

@@ -261,11 +261,25 @@ A small button in the corner of the card (or of each probe tile in individual mo
 
 **Combined mode** follows the probe that sets the countdown — the slowest one (usually the coldest), the same rule the `time_remaining` sensor uses, ignoring probes that are finished, stale or still collecting data — so the forecast always matches the time remaining shown. When several probes are cooking, a line under the chart says which one it is following; it can switch if another probe becomes the slowest.
 
-### Timers
+### Timers and alerts
 
-**Add timer** at the bottom of the card sets a reminder with your own description, such as *After 1 hour: Flip the meat*. A timer added during a cook counts from now; one added before it starts counting when the cook starts. In individual mode a timer can belong to one probe or to the whole cook.
+**Add timer or alert** at the bottom of the card sets a reminder with your own description, such as *After 1 hour: Flip the meat*. A timer added during a cook counts from now; one added before it starts counting when the cook starts. In individual mode a timer can belong to one probe or to the whole cook.
 
 Set **When** to *Before the cook ends* to count back instead, such as *30 minutes before the end: Light the grill for the sear*. The end is the moment the target temperature is predicted to be reached, for the whole cook by the last probe. The timer moves along with that prediction and shows no time while there is none, for example during the first minutes. It goes off about a minute later when less time is left than you asked for, and right away once the target is reached. The first predictions of a cook can be far too short, so it never goes off in the first 15 minutes unless the meat is already 40% of the way to its target. It is only as accurate as the prediction, so allow some margin for anything that has to be ready on time: in tests on real cooks a 30-minute timer was typically about 10 minutes off. The form warns above 30 minutes, because an hour ahead is often far off.
+
+**When** can also be something that happens during the cook instead of a time:
+
+| When | Goes off |
+|---|---|
+| **The meat reaches a temperature** | When the meat has warmed up to the temperature you enter, e.g. *at 74 °C: wrap the brisket* |
+| **The meat stalls** | When the meat is at 55 °C (131 °F) or more and has warmed up by less than 1 °C in 15 minutes, in a cooker at least 10 °C hotter |
+| **It is time to take it off the heat** | Together with the pull warning on the card, so the meat reaches its target while resting. Not for bread |
+| **The target temperature is reached** | When the cook is done |
+| **The cooker is too cold to reach the target** | When the cooker has been colder than the target for a few minutes and is not heating up, e.g. because the fire went out |
+
+Each goes off once per alert. In combined mode the probes count as one piece of meat: a temperature counts once the coldest probe has it. In individual mode, an alert for the whole cook goes off at the first probe where it happens, and the target once every probe has reached it.
+
+The stall alert is stricter than the *Stall* label on the card, which can appear for a moment while nothing is wrong. Replayed on 144 real cooks it found 23 of the 28 long stalls, typically within a few minutes of their start, and it also went off for 7 short slowdowns. If the exact moment matters, for example for wrapping, a temperature is the more predictable choice.
 
 A timer can also do something when it finishes: set a temperature or value (e.g. raise the smoker's setpoint after 2 hours), turn something on or off, or run a script, scene, automation or button. For anything else, use the [`add_timer`](#probe_abilityadd_timer) action, which accepts any list of Home Assistant actions.
 
@@ -403,11 +417,13 @@ Change the target temperature mid-cook without interrupting data collection.
 
 ### `probe_ability.add_timer`
 
-Add a reminder, optionally with actions (see [Timers](#timers)).
+Add a reminder, optionally with actions (see [Timers and alerts](#timers-and-alerts)).
 
 | Parameter | Required | Default | Description |
 |---|---|---|---|
-| `duration` | **Yes** | — | How long, e.g. `"01:00:00"` or `{hours: 1}`. Counts from now while the cook runs, otherwise from its start |
+| `duration` | One of these three | — | How long, e.g. `"01:00:00"` or `{hours: 1}`. Counts from now while the cook runs, otherwise from its start |
+| `temperature` | One of these three | — | Go off when the meat reaches this temperature, in °C |
+| `event` | One of these three | — | Go off at `stall`, `pull` (take it off the heat), `done` (target reached) or `unreachable` (cooker too cold) |
 | `before_end` | No | `false` | Count `duration` back from the moment the target is predicted to be reached |
 | `description` | No | `"Timer"` | What to do when it finishes |
 | `probe_index` | No | — | The probe it belongs to: its number minus 1 (0–3). Omit for the whole cook |
@@ -427,13 +443,31 @@ data:
         temperature: 135
 ```
 
+Raise the heat and send a message when the meat stalls:
+
+```yaml
+action: probe_ability.add_timer
+data:
+  event: stall
+  description: Stalled, raising the heat
+  actions:
+    - action: climate.set_temperature
+      target:
+        entity_id: climate.smoker
+      data:
+        temperature: 135
+    - action: notify.family
+      data:
+        message: Dinner may be a bit later
+```
+
 ### `probe_ability.remove_timer`
 
 Cancel a timer or dismiss a finished one. `timer_id` (required) is the `id` in the `timers` attribute of the `time_remaining` sensor; `entry_id` is optional.
 
 ### Event: `probe_ability_timer_finished`
 
-Fired when a timer finishes, for use in automations. Data: `entry_id`, `timer_id`, `description`, `probe_index` (null for the whole cook) and `cook_name`.
+Fired when a timer finishes, for use in automations. Data: `entry_id`, `timer_id`, `description`, `probe_index` (the timer's probe, or in individual mode the probe that set it off; otherwise null), `cook_name` and `event` (`temperature`, one of the `event` values above, or null for a time).
 
 ---
 

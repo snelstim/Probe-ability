@@ -64,6 +64,10 @@ TIMER_END_SETTLE = 60
 # temperature, or this many seconds have passed.
 TIMER_END_MIN_PROGRESS = 0.4
 TIMER_END_MIN_COOK_S = 15 * 60
+# What a timer can wait for instead of a time.  TIMER_TEMPERATURE goes with a
+# temperature and is not offered as `event` in the add_timer action.
+TIMER_TEMPERATURE = "temperature"
+TIMER_EVENTS = ("stall", "pull", "done", "unreachable")
 
 # hass.data key of the CutLibrary (hass.data[DOMAIN] holds only monitors)
 DATA_CUTS = f"{DOMAIN}_cuts"

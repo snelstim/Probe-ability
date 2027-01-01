@@ -207,7 +207,7 @@ def predict(m, *minutes) -> None:
             result = PredictionResult(phase="heating", time_remaining_seconds=left * 60,
                                       eta_timestamp=CLOCK.now + left * 60)
         predictor.predict = lambda result=result: result
-    m.timers.follow_end()
+    m.timers.follow_cook()
 
 
 def due_in(m) -> list:
@@ -316,10 +316,151 @@ def test_before_end() -> None:
     check("and follows that", due_in(m) == [15])
 
 
+def read(m, *temps, ambient=120, minutes=1) -> None:
+    """One reading per probe (None = none), then let the timers look at it."""
+    for predictor, temp in zip(m.predictors, temps):
+        if temp is not None:
+            predictor.add_reading(CLOCK.now, temp, ambient)
+    m.timers.follow_cook()
+    CLOCK.advance(minutes * 60)
+
+
+def test_temperature() -> None:
+    print("at a temperature")
+    hass, m = monitor()
+    m.timers.add(description="Wrap", temp_c=40, actions=SET_SMOKER)
+    m.start_cook(target_temp=90)
+    for temp in (10, 39.9):
+        read(m, temp, temp)
+    check("waits below it", not hass.events and due_in(m) == [None])
+    read(m, 45, 39)
+    check("combined: until the coldest probe has it", not hass.events)
+    read(m, 46, 40)
+    check("goes off and runs its action", len(hass.events) == 1 and m.ran == ["Wrap"])
+    check("the event says why", hass.events[0][1]["event"] == "temperature")
+    message = [d["message"] for s, d in hass.services.calls if s == "persistent_notification.create"][-1]
+    check("and so does the notification", message.startswith("Reached 40°C"), message)
+    read(m, 30, 30)
+    read(m, 50, 50)
+    check("only once", len(hass.events) == 1)
+
+    hass, m = monitor()
+    m.start_cook(target_temp=90)
+    m.timers.add(temp_c=40)
+    for temp in (70, 50, 20, 30):
+        read(m, temp, temp)
+    check("a probe still warm from washing does not count", not hass.events)
+    read(m, 41, 41)
+    check("warming up to it does", len(hass.events) == 1)
+
+    hass, m = monitor()
+    m.start_cook(target_temp=90)
+    for minute in range(17):
+        read(m, 50 + minute / 10, 50 + minute / 10)
+    m.timers.add(temp_c=40)
+    CLOCK.advance(1)
+    check("already past it well into the cook: at once", len(hass.events) == 1)
+
+    hass, m = monitor()
+    for probe in (0, 1):
+        m.start_cook(target_temp=90, probe_index=probe, probe_mode=INDIVIDUAL)
+    m.timers.add(description="two", temp_c=40, probe=1)
+    m.timers.add(description="any", temp_c=40)
+    read(m, 10, 10)
+    read(m, 41, 20)
+    check("individual: the first piece of meat sets off the whole cook's",
+          [(e[1]["description"], e[1]["probe_index"]) for e in hass.events] == [("any", 0)])
+    read(m, 42, 41)
+    check("a probe's own waits for that probe", len(hass.events) == 2)
+
+    hass, m = monitor()
+    m.start_cook(target_temp=90)
+    m.timers.add(temp_c=40, actions=SET_SMOKER)
+    read(m, 10, 10)
+    asyncio.run(m.async_save())
+    FakeStore.preset = FakeStore.saved
+    m.async_stop()
+    CLOCK.advance(HOUR)
+    try:
+        hass, m = monitor(keep_clock=True)
+        asyncio.run(m.async_load())
+    finally:
+        FakeStore.preset = None
+    CLOCK.advance(1)
+    check("survives a restart", not hass.events)
+    read(m, 45, 45)
+    check("and acts on the next reading", len(m.ran) == 1)
+
+
+def test_events() -> None:
+    print("on an event")
+
+    def stall(m, flat, *, ambient=120, start=10.0, minutes=25):
+        for step in range(30):
+            read(m, *[start + (flat - start) * step / 30] * 2, ambient=ambient)
+        for step in range(minutes):
+            read(m, *[flat + step * 0.02] * 2, ambient=ambient)
+
+    for label, flat, kwargs, fires in (
+        ("a stall", 68, {}, True),
+        ("not before it has lasted", 68, {"minutes": 8}, False),
+        ("not in a cooker that is hardly hotter", 68, {"ambient": 74}, False),
+        ("not at a low temperature", 45, {}, False),
+        ("not close to the target", 88, {}, False),
+        ("not while a probe is settling", 68, {"start": 66.0}, False),
+    ):
+        hass, m = monitor()
+        m.start_cook(target_temp=90)
+        m.timers.add(description="Wrap", event="stall", actions=SET_SMOKER)
+        stall(m, flat, **kwargs)
+        check(label, (len(hass.events), len(m.ran)) == ((1, 1) if fires else (0, 0)), str(hass.events))
+
+    hass, m = monitor()
+    m.start_cook(target_temp=60)
+    m.timers.add(event="done")
+    read(m, 58, 61)
+    check("target: not before every probe is there", not hass.events)
+    read(m, 60, 61)
+    check("target reached", len(hass.events) == 1)
+
+    def shown(m, slot, **kwargs):
+        m.predictors[slot].predict = lambda: PredictionResult(**kwargs)
+
+    for label, rate, temp, name, fires in (
+        ("time to take it off", 1.0, 58, "Beef Sirloin Rare", True),
+        ("not before that", 1.0, 50, "Beef Sirloin Rare", False),
+        ("never for bread", 1.0, 58, "Bread Sourdough", False),
+    ):
+        hass, m = monitor()
+        m.start_cook(target_temp=60, cook_name=name)
+        m.timers.add(event="pull")
+        for slot in (0, 1):
+            shown(m, slot, phase="finishing", rate_per_minute=rate, time_remaining_seconds=120)
+        read(m, temp, temp)
+        check(label, bool(hass.events) == fires)
+
+    hass, m = monitor()
+    for probe in (0, 1):
+        m.start_cook(target_temp=60, probe_index=probe, probe_mode=INDIVIDUAL)
+    m.timers.add(event="unreachable")
+    shown(m, 0, phase="heating")
+    shown(m, 1, phase="unreachable")
+    read(m, 30, 30)
+    check("cooker too cold, naming the probe", [e[1]["probe_index"] for e in hass.events] == [1])
+    m.stop_cook()
+    check("stopping the cook clears it", not names(m))
+
+
 def test_input() -> None:
     print("input")
     _, m = monitor()
     check("no duration", rejected(lambda: m.timers.add(0, "x")) == "timer_no_duration")
+    for label, kwargs in (
+        ("a time and an event", {"delay_s": 60, "event": "stall"}),
+        ("an event and a temperature", {"event": "stall", "temp_c": 60}),
+        ("before the end without a time", {"event": "done", "before_end": True}),
+    ):
+        check(f"not {label}", rejected(lambda kw=kwargs: m.timers.add(**kw)) == "timer_one_trigger")
     check("unknown probe", rejected(lambda: m.timers.add(60, "x", probe=3)) == "timer_probe_not_configured")
     check("unknown timer", rejected(lambda: m.timers.remove("nope")) == "timer_not_found")
     check("description is optional", m.timers.add(60).description == "Timer")
@@ -339,5 +480,7 @@ if __name__ == "__main__":
     test_finishing()
     test_restart()
     test_before_end()
+    test_temperature()
+    test_events()
     test_input()
     print(f"\nAll {fakes.PASSED} checks passed")

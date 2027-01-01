@@ -91,7 +91,7 @@ set_target:
 
 add_timer:
   name: Add timer
-  description: Add a reminder to the cook, optionally with actions to run. It counts from now while a cook is running, otherwise from the start of the next cook.
+  description: Add a reminder to the cook, optionally with actions to run. It counts from now while a cook is running, otherwise from the start of the next cook. Instead of a duration it can wait for a temperature or an event.
   fields:
     entry_id:
       name: Entry ID
@@ -101,8 +101,8 @@ add_timer:
         text:
     duration:
       name: Duration
-      description: How long until the timer finishes.
-      required: true
+      description: How long until the timer finishes. Give either this, a temperature or an event.
+      required: false
       example: "01:00:00"
       selector:
         duration:
@@ -113,6 +113,28 @@ add_timer:
       default: false
       selector:
         boolean:
+    temperature:
+      name: Temperature
+      description: Go off when the meat reaches this temperature, in °C.
+      required: false
+      selector:
+        number:
+          min: -30
+          max: 300
+          step: 0.5
+          unit_of_measurement: "°C"
+          mode: box
+    event:
+      name: Event
+      description: "Go off when this happens: a stall, time to take the meat off the heat (pull), the target is reached (done), or the cooker is too cold to reach it (unreachable)."
+      required: false
+      selector:
+        select:
+          options:
+            - stall
+            - pull
+            - done
+            - unreachable
     description:
       name: Description
       description: What to do when the timer finishes.

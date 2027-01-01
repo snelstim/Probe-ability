@@ -27,6 +27,15 @@ class PredictionResult:
     prediction_model: str = ""  # "ml" | "physics" | "" during collecting
 
 
+# ── Stall, as an event (CookPredictor.stalled) ───────────────────────────────
+STALL_WINDOW_S = 15 * 60
+STALL_MAX_CHANGE_C = 1.0
+STALL_MIN_C = 55.0
+STALL_MIN_CLIMB_C = 15.0          # since the lowest reading of the cook
+STALL_TARGET_MARGIN_C = 3.0
+STALL_AMBIENT_MARGIN_C = 10.0
+
+
 # ── Combined mode ────────────────────────────────────────────────────────────
 # A probe silent this long no longer holds a combined cook open.
 COMBINED_STALE_S = 300
@@ -773,6 +782,35 @@ class CookPredictor:
             phase="finishing", confidence="high",
             message=(f"Resting — {rise:+.1f}°C carryover so far "
                      f"(peak {self._rest_peak:.1f}°C, target {self._target_temp:.1f}°C)"),
+        )
+
+    def stalled(self) -> bool:
+        """Whether the meat has stalled, strictly enough to act on.
+
+        The "stall" phase only labels the card: it flickers, and also shows
+        while a probe settles, in a low oven near the end, or off the heat.
+        Here the meat must have climbed to 55 °C or more, still be well short of
+        its target, and hold for 15 minutes in a cooker that is clearly hotter.
+        Replayed on 144 real cooks this found 23 of 28 plateaus, typically
+        within minutes, and 7 shorter ones.
+        """
+        if not self.readings or self._done_latched or self._rest_pulled_at is not None:
+            return False
+        now_ts, current, _ = self.readings[-1]
+        if current < STALL_MIN_C or current > self._target_temp - STALL_TARGET_MARGIN_C:
+            return False
+        window = []
+        for reading in reversed(self.readings):
+            if reading[0] < now_ts - STALL_WINDOW_S:
+                break
+            window.append(reading)
+        return (
+            len(window) >= 3
+            and now_ts - window[-1][0] >= STALL_WINDOW_S * 0.8
+            and abs(current - window[-1][1]) < STALL_MAX_CHANGE_C
+            and max(r[1] for r in window) - current < STALL_MAX_CHANGE_C
+            and sum(r[2] for r in window) / len(window) >= current + STALL_AMBIENT_MARGIN_C
+            and current - min(r[1] for r in self.readings) >= STALL_MIN_CLIMB_C
         )
 
     def _target_unreachable(self) -> bool:

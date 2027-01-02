@@ -110,7 +110,8 @@ _stub("homeassistant")
 _stub("homeassistant.util")
 _stub("homeassistant.util.dt", utcnow=lambda: datetime.now(timezone.utc))
 _stub("homeassistant.components")
-_stub("homeassistant.components.http", StaticPathConfig=_Marker)
+_stub("aiohttp", web=types.SimpleNamespace(Request=object, FileResponse=_Marker))
+_stub("homeassistant.components.http", HomeAssistantView=object, StaticPathConfig=_Marker)
 _stub("homeassistant.components.websocket_api", ERR_NOT_FOUND="not_found",
       websocket_command=lambda schema: (lambda f: f),
       async_register_command=lambda hass, handler: None, ActiveConnection=object)

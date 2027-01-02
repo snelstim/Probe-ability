@@ -15,8 +15,9 @@ from homeassistant.util import dt as dt_util
 _BLUETOOTH_GRACE_SECONDS = 60  # Allow up to this long for a Bluetooth sensor to recover
 
 import voluptuous as vol
+from aiohttp import web
 
-from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EVENT_CORE_CONFIG_UPDATE,
@@ -93,17 +94,37 @@ _WWW_DIR = Path(__file__).parent / "www"
 _URL_BASE = "/probe_ability"
 
 
+class _CardFileView(HomeAssistantView):
+    """Serves a file of the card that changes with an update of the integration.
+
+    Its URL stays the same between versions, so the browser may keep a copy but
+    has to ask whether it is still current (a 304 without content when it is).
+    A static path cannot say so: it is either cached for a month or sent without
+    Cache-Control, which leaves the browser free to guess.
+    """
+
+    requires_auth = False   # as static paths: the browser loads these without a token
+
+    def __init__(self, fname: str) -> None:
+        self.url = f"{_URL_BASE}/{fname}"
+        self.name = f"{DOMAIN}:{fname}"
+        self._path = _WWW_DIR / fname
+
+    async def get(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(self._path, headers={"Cache-Control": "no-cache"})
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register the card's static files and websocket commands, load the user's cuts."""
+    """Register the card's files and websocket commands, load the user's cuts."""
     await _async_load_cuts(hass)
     _async_register_websocket(hass)
-    paths = [
-        StaticPathConfig(f"{_URL_BASE}/{fname}", str(_WWW_DIR / fname), True)
-        for fname in ("probe-ability-card.js", "cook_presets.json", "probe-ability-icon.svg")
-        if (_WWW_DIR / fname).exists()
-    ]
-    if paths:
-        await hass.http.async_register_static_paths(paths)
+    for fname in ("probe-ability-card.js", "cook_presets.json"):
+        hass.http.register_view(_CardFileView(fname))
+    icon = "probe-ability-icon.svg"
+    if (_WWW_DIR / icon).exists():
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(f"{_URL_BASE}/{icon}", str(_WWW_DIR / icon), True)]
+        )
     return True
 
 

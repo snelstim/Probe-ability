@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_AMBIENT_SENSOR, DOMAIN, PROBE_MODE_COMBINED, display_unit
+from .const import CONF_AMBIENT_SENSOR, DEFAULT_COOK_NAME, DOMAIN, PROBE_MODE_COMBINED, display_unit
 from .predictor import COMBINED_STALE_S, combined_driver
 from .predictor import has_carryover as _has_carryover
 from .predictor import pull_temp as _pull_temp
@@ -262,6 +262,13 @@ class CookTimeRemainingSensor(CookPredictorSensorBase):
             ],
             # Configured display names ("Green" …), None where unnamed
             "probe_names": list(self._monitor.probe_labels),
+            # What each slot is cooking ("Beef Brisket Fall Apart"), None while
+            # idle or for a custom temperature.  The card shows it, so it is
+            # right on every device, not just the one that started the cook.
+            "cook_names": [
+                name if active and name not in (DEFAULT_COOK_NAME, "Custom") else None
+                for active, name in zip(self._monitor.probe_active, self._monitor.probe_name)
+            ],
             # The internal sensor of each slot, None for an empty slot — lets
             # the card check which probes exist and are reporting without a
             # duplicate probe_sensors list in the card config.

@@ -1060,15 +1060,6 @@ class CookPredictorCard extends HTMLElement {
     } catch (e) {
       this._idleState = {};
     }
-    // Migrate old active-preset store (used to hold a numeric index; now holds a string)
-    try {
-      const ap = JSON.parse(localStorage.getItem("probe_ability_active_presets") || "{}");
-      let changed = false;
-      for (const k of Object.keys(ap)) {
-        if (typeof ap[k] === "number") { delete ap[k]; changed = true; }
-      }
-      if (changed) localStorage.setItem("probe_ability_active_presets", JSON.stringify(ap));
-    } catch (e) {}
     // Tracks whether a stop confirmation prompt is open.
     // While true, hass() skips full re-renders so the prompt stays visible.
     this._confirmPending = false;
@@ -1300,27 +1291,10 @@ class CookPredictorCard extends HTMLElement {
     } catch (e) { /* ignore quota errors */ }
   }
 
-  // Persist the cook name that was active when a cook was started.
-  // Key: "combined" or a probe index.
-  _saveActivePreset(key, cookName) {
-    try {
-      const store = JSON.parse(localStorage.getItem("probe_ability_active_presets") || "{}");
-      if (cookName && cookName !== "Custom") {
-        store[String(key)] = cookName;
-      } else {
-        delete store[String(key)];
-      }
-      localStorage.setItem("probe_ability_active_presets", JSON.stringify(store));
-    } catch (e) {}
-  }
-
-  // Returns the cook name for a running cook slot, or null for custom temp.
-  _getActivePresetName(key) {
-    try {
-      const store = JSON.parse(localStorage.getItem("probe_ability_active_presets") || "{}");
-      const name = store[String(key)];
-      return typeof name === "string" ? name : null;
-    } catch (e) { return null; }
+  // What probe i is cooking, as recorded by the integration (null for a custom
+  // temperature) — never remembered here: a cook can be started elsewhere.
+  _cookName(attrs, i) {
+    return attrs.cook_names?.[i] || null;
   }
 
   // Cache probe_count when attrs are available so we can show all probe slots
@@ -2761,11 +2735,6 @@ class CookPredictorCard extends HTMLElement {
       startBtn.addEventListener("click", () => {
         const s = getS();
         const cookName = _makeCookName(s.category, s.cut, s.doneness);
-        // Save/read the active-cook label under the probe index when one is
-        // given (single-probe & individual), so the active view — which reads
-        // by probe index — finds it.  Combined has no probeIndex → "combined".
-        const presetKey = opts.probeIndex != null ? opts.probeIndex : stateKey;
-        this._saveActivePreset(presetKey, cookName);
         this._syncTargetTemp(stateKey, s.temp);
         if (opts.isIndividual) {
           this._callStart({
@@ -2940,7 +2909,7 @@ class CookPredictorCard extends HTMLElement {
     const timerIcon = timerMode === "countdown" ? "⏱" : "🌡";
     const nextMode = timerMode === "countdown" ? "tempup" : "countdown";
     const nextLabel = timerMode === "countdown" ? t("switch_to_temp") : t("switch_to_countdown");
-    const combinedPresetName = this._getActivePresetName("combined");
+    const combinedPresetName = this._cookName(attrs, (attrs.probe_active || []).indexOf(true));
 
     // Ring (the default) or the history graph.
     const ringHtml = `
@@ -3412,7 +3381,7 @@ class CookPredictorCard extends HTMLElement {
         ? `<span style="font-size:0.7em;color:var(--secondary-text-color);opacity:0.5;margin-left:5px;vertical-align:middle;">PHY</span>`
         : "";
       const showPhaseDetail = pd.active && !pd.lost && pd.phase !== "collecting" && pd.phase !== "done";
-      const probePresetName = pd.active ? this._getActivePresetName(i) : null;
+      const probePresetName = pd.active ? this._cookName(attrs, i) : null;
 
       // Header right side while the tile is open — unchanged from the
       // always-open layout: preset name, target, confidence, model badge.
@@ -3494,7 +3463,6 @@ class CookPredictorCard extends HTMLElement {
       btn.addEventListener("click", () => {
         const s = this._slotState(i);
         const cookName = _makeCookName(s.category, s.cut, s.doneness);
-        this._saveActivePreset(i, cookName);
         this._syncTargetTemp(i, s.temp);
         this._callStart({ target_temp: s.temp, probe_mode: "individual", probe_index: i, cook_name: cookName });
       });

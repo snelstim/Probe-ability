@@ -335,6 +335,7 @@ The primary `time_remaining` sensor (probe 1) exposes all attributes the card ne
 | `probe_count` | int | Probe slots in use: the highest configured probe number (1–4). The lists below have one entry per slot, empty slots included |
 | `probe_active` | list[bool] | Per-probe active state |
 | `probe_names` | list[str \| null] | Configured display name per probe (`null` where unnamed) |
+| `cook_names` | list[str \| null] | What each probe is cooking (`null` while idle or for a custom temperature) |
 | `probe_sensors` | list[str \| null] | Internal sensor entity ID per probe slot (`null` for an empty slot) |
 
 **Present when probe 1 is active:**

@@ -403,6 +403,12 @@ def test_sensor_platform() -> None:
     check("a cook on probe 4 is reported as probe_4_*",
           attrs["probe_4_active"] is True and attrs["target_temp_4"] == 60
           and attrs["probe_active"] == [False, False, False, True])
+    check("a cook without a name has no cook_names entry", attrs["cook_names"] == [None] * 4)
+    m.probe_name[3] = "Custom"
+    check("nor does a custom temperature", tr0.extra_state_attributes["cook_names"] == [None] * 4)
+    m.probe_name[3] = "Beef Brisket Fall Apart"
+    check("what a probe cooks is reported on its slot",
+          tr0.extra_state_attributes["cook_names"] == [None, None, None, "Beef Brisket Fall Apart"])
     check("the empty slots are not reported",
           not any(k in attrs for k in ("probe_2_active", "probe_3_active",
                                        "target_temp_2", "target_temp_3")))

@@ -2099,15 +2099,45 @@ class CookPredictorCard extends HTMLElement {
   // card *configuration* (entity + the probes it shows), because cards have no
   // identity of their own; each live card keeps its own copy (_views), so two
   // cards with the same entity do not follow each other until the page reloads.
-  get _viewKey() { return `probe_ability_view:${this._config.entity}|${(this._config.probe_sensors || []).join(",")}`; }
+  // A configuration seen for the first time takes over the choice of a related
+  // one (see _relatedViews), so adding a probe to a card keeps its graph.
+  get _viewPrefix() { return `probe_ability_view:${this._config.entity}|`; }
+  get _viewKey() { return this._viewPrefix + (this._config.probe_sensors || []).join(","); }
   get _viewBase() { return this._config?.view === "graph" ? "graph" : "ring"; }
 
   _storedViews() {
     try {
       const o = JSON.parse(localStorage.getItem(this._viewKey) || "null");
       if (o && o.base === this._viewBase && o.views && typeof o.views === "object") return o.views;
+      if (!o) {
+        // Saved even when empty: from now on this card only follows its own button.
+        const views = this._relatedViews();
+        localStorage.setItem(this._viewKey, JSON.stringify({ base: this._viewBase, views }));
+        return views;
+      }
     } catch (e) {}
     return {};
+  }
+
+  // The saved choice of the configuration this card most likely had before its
+  // probes were changed: same entity and `view`, and one probe list contains the
+  // other (no list = every probe).  Cards for different probes stay separate.
+  _relatedViews() {
+    const probes = (key) => key.slice(this._viewPrefix.length).split(",").filter(Boolean);
+    const mine = probes(this._viewKey);
+    let best = {}, bestShared = -1;
+    for (let n = 0; n < localStorage.length; n++) {
+      const key = localStorage.key(n);
+      if (!key.startsWith(this._viewPrefix)) continue;
+      const theirs = probes(key);
+      const shared = mine.filter((id) => theirs.includes(id)).length;
+      if (mine.length && theirs.length && shared < Math.min(mine.length, theirs.length)) continue;
+      let o = null;
+      try { o = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+      if (o?.base !== this._viewBase || !o.views || !Object.keys(o.views).length) continue;
+      if (shared > bestShared) { best = o.views; bestShared = shared; }
+    }
+    return { ...best };
   }
 
   _viewFor(key) {

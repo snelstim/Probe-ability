@@ -45,7 +45,7 @@
   },
   "options": {
     "step": {
-      "init": {
+      "phones": {
         "title": "Live Activities (Companion-app)",
         "description": "Toon een Live Activity op je telefoon terwijl een kook loopt: huidige temperatuur, voortgangsbalk en een aftelklok tot de geschatte eindtijd. Vereist de Home Assistant Companion-app op iOS 17.2+ of Android 16+, en Home Assistant 2026.7 of nieuwer voor iOS.{ha_version_note}",
         "data": {
@@ -56,6 +56,28 @@
           "live_activity_targets": "Eén Live Activity per geselecteerd apparaat. Laat leeg om uit te schakelen.",
           "live_activity_show_ambient": "Voegt de ambient (pit / oven) temperatuur bij de sondetemperatuur.",
           "timer_targets": "Deze telefoons krijgen een bericht als een kook timer klaar is. Laat leeg voor enkel een bericht in Home Assistant."
+        }
+      },
+      "cuts_show": {
+        "data": {
+          "beef": "Rund",
+          "pork": "Varken",
+          "poultry": "Gevogelte",
+          "lamb": "Lam",
+          "other": "Overig",
+          "bread": "Brood"
+        }
+      },
+      "cut_temps": {
+        "data": {
+          "rare": "Rood",
+          "medium_rare": "Medium rare",
+          "medium": "Medium",
+          "medium_well": "Medium well",
+          "well_done": "Doorbakken",
+          "fall_apart": "Uiteenvallend",
+          "pulled": "Pulled",
+          "baked": "Gebakken"
         }
       }
     }

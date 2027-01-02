@@ -19,12 +19,16 @@ from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
     TextSelector,
 )
+from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
     CONF_AMBIENT_SENSOR,
@@ -42,6 +46,7 @@ from .const import (
     CONF_SHARE_DATA,
     CONF_TEMP_UNIT,
     CONF_TIMER_TARGETS,
+    DATA_CUTS,
     DEFAULT_LIVE_ACTIVITY_AMBIENT,
     DOMAIN,
     LIVE_ACTIVITY_MIN_HA,
@@ -51,6 +56,7 @@ from .const import (
     TEMP_UNIT_FAHRENHEIT,
     display_unit,
 )
+from .cuts import MAX_TEMP_C, MIN_TEMP_C, CutError, CutLibrary
 from .timers import timer_targets
 
 SETUP_SCHEMA = vol.Schema(
@@ -104,6 +110,33 @@ def reconfigured_data(
     }
     data.update(user_input)
     return data
+
+
+def _choice(
+    options: dict[str, str],
+    translation_key: str | None = None,
+    *,
+    multiple: bool = False,
+    dropdown: bool = False,
+) -> SelectSelector:
+    """A select of id → label.  Ids without a translation, such as the user's own
+    cuts, keep their label."""
+    config: dict[str, Any] = {
+        "options": [SelectOptionDict(value=k, label=v) for k, v in options.items()],
+        "multiple": multiple,
+        "mode": SelectSelectorMode.DROPDOWN if dropdown else SelectSelectorMode.LIST,
+    }
+    if translation_key:
+        config["translation_key"] = translation_key
+    return SelectSelector(SelectSelectorConfig(**config))
+
+
+def _from_c(celsius: float, unit: str) -> float:
+    return round(celsius * 9 / 5 + 32, 1) if unit == "F" else celsius
+
+
+def _to_c(value: float, unit: str) -> float:
+    return (value - 32) * 5 / 9 if unit == "F" else value
 
 
 class CookPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -177,14 +210,33 @@ class CookPredictorConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ProbeAbilityOptionsFlow(OptionsFlow):
-    """Options: which Companion-app devices receive a cook-progress Live Activity
-    (and whether it shows the ambient temperature) and the timer reminders.
+    """⋮ → Configure: a menu with the phones and the meat cuts.
 
-    Applied in place by the entry's update listener — no reload, so an
-    active cook is not interrupted.
+    Phones: which Companion-app devices receive a cook-progress Live Activity
+    (and whether it shows the ambient temperature) and the timer reminders.
+    Applied in place by the entry's update listener — no reload, so an active
+    cook is not interrupted.
+
+    Meat cuts: kept in the CutLibrary, not in the entry's options, because all
+    instances share them.  Open cards follow every change.
     """
 
+    _names: dict[str, str]        # translations, for text the frontend can't look up
+    _category: str
+    _cut: dict | None = None      # the cut being edited; None = a new one
+    _draft: dict[str, Any]        # what cut_levels collected for cut_temps
+
     async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._names = await async_get_translations(
+            self.hass, self.hass.config.language, "selector", {DOMAIN}
+        )
+        return self.async_show_menu(
+            step_id="init", menu_options=["phones", "cuts_show", "cut_add", "cut_edit"]
+        )
+
+    async def async_step_phones(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
@@ -246,7 +298,237 @@ class ProbeAbilityOptionsFlow(OptionsFlow):
             else ""
         )
         return self.async_show_form(
-            step_id="init",
+            step_id="phones",
             data_schema=schema,
             description_placeholders={"ha_version_note": note},
+        )
+
+    # ── Meat cuts ────────────────────────────────────────────────────────
+
+    @property
+    def _cuts(self) -> CutLibrary:
+        return self.hass.data[DATA_CUTS]
+
+    def _name(self, kind: str, item: dict) -> str:
+        """A category's or cut's name in the server's language."""
+        key = f"component.{DOMAIN}.selector.preset_{kind}.options.{item['id']}"
+        return self._names.get(key, item["label"])
+
+    def _category_name(self, category: str) -> str:
+        return self._name("category", {"id": category, "label": self._cuts.categories[category]})
+
+    def _finish(self) -> ConfigFlowResult:
+        """Close the dialog; the entry's own options stay as they are."""
+        return self.async_create_entry(title="", data=dict(self.config_entry.options))
+
+    async def async_step_cuts_show(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Tick the cuts the card offers."""
+        if user_input is not None:
+            # A category with nothing ticked may be missing from the form
+            self._cuts.set_shown({c: user_input.get(c, []) for c in self._cuts.categories})
+            return self._finish()
+        schema = {}
+        for category in self._cuts.categories:
+            cuts = self._cuts.cuts(category)
+            shown = [c["id"] for c in cuts if not c["hidden"]]
+            schema[vol.Optional(category, description={"suggested_value": shown})] = _choice(
+                {c["id"]: c["label"] for c in cuts}, "preset_cut", multiple=True
+            )
+        return self.async_show_form(step_id="cuts_show", data_schema=vol.Schema(schema))
+
+    async def async_step_cut_add(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add a cut: first its category, which decides what it can cook like."""
+        if user_input is not None:
+            self._category = user_input["category"]
+            self._cut = None
+            return await self.async_step_cut_levels()
+        return self.async_show_form(
+            step_id="cut_add",
+            data_schema=vol.Schema(
+                {vol.Required("category"): _choice(self._cuts.categories, "preset_category")}
+            ),
+            last_step=False,
+        )
+
+    async def async_step_cut_edit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the cut to change."""
+        if user_input is not None:
+            self._category, _, cut_id = user_input["cut"].partition("/")
+            self._cut = next(c for c in self._cuts.cuts(self._category) if c["id"] == cut_id)
+            if self._cut["custom"] or self._cut["changed"]:
+                return await self.async_step_cut_menu()
+            return await self.async_step_cut_levels()
+        return self.async_show_form(
+            step_id="cut_edit",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("cut"): _choice(
+                        {
+                            f"{category}/{cut['id']}": (
+                                f"{self._category_name(category)} · {self._name('cut', cut)}"
+                            )
+                            for category in self._cuts.categories
+                            for cut in self._cuts.cuts(category)
+                        },
+                        dropdown=True,
+                    )
+                }
+            ),
+            last_step=False,
+        )
+
+    async def async_step_cut_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """What to do with a cut that is not (or no longer) standard."""
+        # The frontend fills placeholders in a menu's description, not in its title
+        return self.async_show_menu(
+            step_id="cut_menu",
+            menu_options=["cut_levels", "cut_delete" if self._cut["custom"] else "cut_reset"],
+            description_placeholders={"cut": self._name("cut", self._cut)},
+        )
+
+    async def async_step_cut_levels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Name and "cooks like" of a custom cut, and which doneness levels it has."""
+        cut = self._cut
+        custom = cut is None or cut["custom"]
+        # Of a built-in cut only the levels can change
+        built_in = {c["id"]: c for c in self._cuts.cuts(self._category) if not c["custom"]}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            like = user_input.get("like")
+            ticked = user_input.get("levels") or (
+                [d["id"] for d in built_in[like]["doneness"]] if like in built_in else []
+            )
+            self._draft = {
+                "like": like,
+                "levels": [id_ for id_ in self._cuts.levels(self._category) if id_ in ticked],
+            }
+            if not ticked:
+                errors["levels"] = "levels"
+            if custom:
+                try:
+                    self._draft["label"] = self._cuts.check_label(
+                        self._category, user_input.get("name"), cut and cut["id"]
+                    )
+                except CutError as err:
+                    errors["name"] = err.code
+            if not errors:
+                return await self.async_step_cut_temps()
+
+        schema: dict = {}
+        if custom:
+            schema[vol.Required("name")] = TextSelector()
+            schema[vol.Optional("like")] = _choice(
+                {id_: c["label"] for id_, c in built_in.items()}, "preset_cut", dropdown=True
+            )
+        schema[vol.Optional("levels")] = _choice(
+            self._cuts.levels(self._category), "preset_doneness", multiple=True
+        )
+        current = user_input
+        if current is None and cut is not None:
+            current = {"name": cut["label"], "levels": [d["id"] for d in cut["doneness"]]}
+            if cut.get("like"):
+                current["like"] = cut["like"]
+        return self.async_show_form(
+            step_id="cut_levels",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(schema), current or {}),
+            errors=errors,
+            description_placeholders={
+                "cut": self._name("cut", cut) if cut else self._category_name(self._category)
+            },
+            last_step=False,
+        )
+
+    async def async_step_cut_temps(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The target temperature of each ticked level."""
+        cut, draft = self._cut, self._draft
+        unit = display_unit(self.config_entry.data)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            doneness = [
+                {"id": id_, "temp": _to_c(user_input[id_], unit)} for id_ in draft["levels"]
+            ]
+            try:
+                if cut is None or cut["custom"]:
+                    self._cuts.save(
+                        {
+                            "id": cut and cut["id"],
+                            "category": self._category,
+                            "label": draft["label"],
+                            "like": draft["like"],
+                            "doneness": doneness,
+                        }
+                    )
+                else:
+                    self._cuts.set_levels(self._category, cut["id"], doneness)
+                return self._finish()
+            except CutError as err:
+                errors["base"] = err.code
+
+        current = {d["id"]: d["temp"] for d in cut["doneness"]} if cut else {}
+        model = draft["like"] or (cut and cut["id"])
+        schema = {
+            vol.Required(
+                id_,
+                default=user_input[id_] if user_input else _from_c(
+                    current.get(id_, self._cuts.suggested_temp(self._category, id_, model)), unit
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=_from_c(MIN_TEMP_C, unit),
+                    max=_from_c(MAX_TEMP_C, unit),
+                    step="any",
+                    unit_of_measurement=f"°{unit}",
+                    mode=NumberSelectorMode.BOX,
+                )
+            )
+            for id_ in draft["levels"]
+        }
+        return self.async_show_form(
+            step_id="cut_temps",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders={"cut": draft.get("label") or self._name("cut", cut)},
+        )
+
+    async def async_step_cut_delete(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Delete a custom cut, after a confirmation."""
+        return self._confirm("cut_delete", user_input, lambda: self._cuts.delete(self._cut["id"]))
+
+    async def async_step_cut_reset(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Give a built-in cut its own temperatures back, after a confirmation."""
+        return self._confirm(
+            "cut_reset",
+            user_input,
+            lambda: self._cuts.set_levels(self._category, self._cut["id"], None),
+        )
+
+    def _confirm(self, step_id: str, user_input: dict | None, change) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                change()
+                return self._finish()
+            except CutError as err:
+                errors["base"] = err.code
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={"cut": self._name("cut", self._cut)},
         )

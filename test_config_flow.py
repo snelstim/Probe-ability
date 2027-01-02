@@ -20,6 +20,7 @@ The sensor platform's stale-entity cleanup is covered by test_probe_slots.py.
 """
 
 import asyncio
+import json
 import os
 import sys
 import types
@@ -99,7 +100,8 @@ _stub("homeassistant.helpers.translation", async_get_translations=None)
 _stub(
     "homeassistant.helpers.selector",
     BooleanSelector=_Marker, EntitySelector=_Marker, EntitySelectorConfig=_Marker,
-    SelectOptionDict=dict, SelectSelector=_Marker, SelectSelectorConfig=_Marker,
+    NumberSelector=_Marker, NumberSelectorConfig=_Marker,
+    NumberSelectorMode=_Names(), SelectOptionDict=dict, SelectSelector=_Marker, SelectSelectorConfig=_Marker,
     SelectSelectorMode=_Names(), TextSelector=_Marker,
 )
 _stub("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
@@ -110,6 +112,7 @@ sys.path.insert(0, os.path.join(ROOT, "custom_components"))
 
 import probe_ability  # noqa: E402  (runs __init__.py against the stubs)
 from probe_ability import config_flow, const  # noqa: E402
+from probe_ability.cuts import CutLibrary  # noqa: E402
 from probe_ability.texts import Texts  # noqa: E402
 
 ENTRY_ID = "0123abcd"
@@ -334,11 +337,129 @@ def test_update_listener() -> None:
     check("unloaded entry is ignored", hass.config_entries.reloads == [ENTRY_ID])
 
 
+class OptionsFlow(config_flow.ProbeAbilityOptionsFlow):
+    """The real options steps; a form or menu is returned as its keyword arguments."""
+
+    def __init__(self, cuts: CutLibrary, unit: str) -> None:
+        self.hass = FakeHass()
+        self.hass.data[const.DATA_CUTS] = cuts
+        self.hass.config = types.SimpleNamespace(language="nl")
+        self.config_entry = FakeEntry({**CURRENT, const.CONF_TEMP_UNIT: unit},
+                                      {const.CONF_TIMER_TARGETS: ["mobile_app_phone"]})
+
+    def async_show_menu(self, **kwargs):
+        return kwargs
+
+    def async_show_form(self, **kwargs):
+        return kwargs
+
+    def async_create_entry(self, **kwargs):
+        return {"created": kwargs["data"]}
+
+    def add_suggested_values_to_schema(self, schema, suggested_values):
+        schema.suggested = dict(suggested_values)
+        return schema
+
+
+def _fields(form: dict) -> dict:
+    return {marker.args[0]: marker.kwargs.get("default") for marker in form["data_schema"].args[0]}
+
+
+def test_cuts_options() -> None:
+    print("options: meat cuts")
+    with open(os.path.join(ROOT, "custom_components", "probe_ability", "www", "cook_presets.json"),
+              encoding="utf-8") as fh:
+        cuts = CutLibrary(json.load(fh))
+
+    async def translations(hass, language, category, integrations):
+        return {"component.probe_ability.selector.preset_cut.options.sirloin": "Entrecote"}
+
+    config_flow.async_get_translations = translations
+    run = asyncio.run
+    kept = {"created": {const.CONF_TIMER_TARGETS: ["mobile_app_phone"]}}
+
+    def start(unit: str = const.TEMP_UNIT_CELSIUS) -> OptionsFlow:
+        flow = OptionsFlow(cuts, unit)
+        run(flow.async_step_init())
+        return flow
+
+    flow = start()
+    check("the menu offers phones and cuts", run(flow.async_step_init())["menu_options"]
+          == ["phones", "cuts_show", "cut_add", "cut_edit"])
+
+    everything = {c: [x["id"] for x in cuts.cuts(c)] for c in cuts.categories}
+    form = run(flow.async_step_cuts_show())
+    check("one field per category", list(_fields(form)) == list(everything))
+    shown = {c: ids for c, ids in everything.items() if c != "bread"}
+    shown["beef"] = ["sirloin"]
+    check("saving keeps the phone settings", run(flow.async_step_cuts_show(shown)) == kept)
+    hidden = cuts.to_dict()["hidden"]
+    check("unticked cuts are hidden, an absent category entirely",
+          "beef/flank" in hidden and "bread/rye" in hidden and "beef/sirloin" not in hidden)
+    run(flow.async_step_cuts_show(everything))
+    check("ticked again", cuts.to_dict()["hidden"] == [])
+
+    flow = start()
+    form = run(flow.async_step_cut_add({"category": "beef"}))
+    check("a new cut asks for a name, a likeness and levels", list(_fields(form)) == ["name", "like", "levels"])
+    form = run(flow.async_step_cut_levels({}))
+    check("nothing filled in", form["errors"] == {"levels": "levels", "name": "name"})
+    form = run(flow.async_step_cut_levels({"name": "sirloin", "levels": ["medium"]}))
+    check("name taken", form["errors"] == {"name": "exists"})
+    check("what was filled in stays", form["data_schema"].suggested["name"] == "sirloin")
+    form = run(flow.async_step_cut_levels({"name": "Tri-tip", "like": "burger"}))
+    check("no levels ticked: those of the cut it cooks like",
+          _fields(form) == {"medium_rare": 55.0, "medium": 60.0, "medium_well": 65.0, "well_done": 71.0})
+    form = run(flow.async_step_cut_levels({"name": "Picanha", "like": "roast", "levels": ["medium", "medium_rare"]}))
+    check("only the ticked levels, mildest first", _fields(form) == {"medium_rare": 57.0, "medium": 60.0})
+    check("nothing saved before the last step", cuts.to_dict()["custom"] == [])
+    check("saved", run(flow.async_step_cut_temps({"medium_rare": 55, "medium": 60})) == kept)
+    picanha = cuts.to_dict()["custom"][0]
+    check("with its temperatures", [d["temp"] for d in picanha["doneness"]] == [55, 60] and picanha["like"] == "roast")
+
+    flow = start()
+    menu = run(flow.async_step_cut_edit({"cut": f"beef/{picanha['id']}"}))
+    check("an own cut can be changed or deleted", menu["menu_options"] == ["cut_levels", "cut_delete"])
+    form = run(flow.async_step_cut_levels())
+    check("prefilled", form["data_schema"].suggested
+          == {"name": "Picanha", "like": "roast", "levels": ["medium_rare", "medium"]})
+    form = run(flow.async_step_cut_levels({"name": "Picanha", "levels": ["medium"]}))
+    check("its own temperature is kept", _fields(form) == {"medium": 60.0})
+    run(flow.async_step_cut_temps({"medium": 59}))
+    changed = cuts.to_dict()["custom"]
+    check("changed in place, likeness cleared", len(changed) == 1 and changed[0]["id"] == picanha["id"]
+          and changed[0]["like"] is None and changed[0]["doneness"][0]["temp"] == 59)
+    check("deleting asks first", "step_id" in run(flow.async_step_cut_delete()) and cuts.to_dict()["custom"])
+    run(flow.async_step_cut_delete({}))
+    check("deleted", cuts.to_dict()["custom"] == [])
+    check("already gone: an error, no crash", run(flow.async_step_cut_delete({}))["errors"] == {"base": "not_found"})
+
+    flow = start(const.TEMP_UNIT_FAHRENHEIT)
+    form = run(flow.async_step_cut_edit({"cut": "beef/sirloin"}))
+    check("a standard cut goes straight to its levels", list(_fields(form)) == ["levels"])
+    check("named in the user's language", form["description_placeholders"] == {"cut": "Entrecote"})
+    form = run(flow.async_step_cut_levels({"levels": ["rare", "medium"]}))
+    check("temperatures in °F", _fields(form) == {"rare": 122.0, "medium": 140.0})
+    form = run(flow.async_step_cut_temps({"rare": 122, "medium": 900}))
+    check("out of range", form["errors"] == {"base": "temp"})
+    run(flow.async_step_cut_temps({"rare": 122, "medium": 136.4}))
+    check("stored in °C", [d["temp"] for d in cuts.to_dict()["levels"]["beef/sirloin"]] == [50, 58])
+    flow = start()
+    menu = run(flow.async_step_cut_edit({"cut": "beef/sirloin"}))
+    check("a changed cut can be reset", menu["menu_options"] == ["cut_levels", "cut_reset"])
+    run(flow.async_step_cut_reset({}))
+    check("reset", cuts.to_dict()["levels"] == {})
+    flow = start()
+    run(flow.async_step_cut_add({"category": "bread"}))
+    check("bread is only ever baked", list(cuts.levels("bread")) == ["baked"] and "baked" not in cuts.levels("beef"))
+
+
 def main() -> None:
     test_reconfigured_data()
     test_user_step()
     test_reconfigure_step()
     test_update_listener()
+    test_cuts_options()
     print(f"\nAll {PASSED} checks passed")
 
 

@@ -81,7 +81,7 @@ The config flow is a one-time hardware setup. It does **not** ask for target tem
 | **Temperature unit** | No | Display unit for the card — Celsius (default) or Fahrenheit |
 | **Export cook data** | No | Save a CSV after every cook for local analysis/fine-tuning |
 | **Share anonymous cook data** | No | Opt-in: send cooks that reached the target, or came within 12 °C of it, to improve the shared ML model (see [Anonymous data sharing](#anonymous-data-sharing)) |
-| **Live Activities** | No | Set after setup via **⋮ → Configure**: pick the phones that get a cook-progress Live Activity (see [Live Activities](#live-activities-companion-app)) |
+| **Live Activities** | No | Set after setup via **⚙️ Configure → Phones and notifications**: pick the phones that get a cook-progress Live Activity (see [Live Activities](#live-activities-companion-app)) |
 
 > **Tip:** All sensor entities must have the `temperature` device class. The entity selector in the config flow filters for this automatically.
 
@@ -286,16 +286,22 @@ A timer can also do something when it finishes: set a temperature or value (e.g.
 When a timer finishes:
 
 - the card shows it at the top until you press **Dismiss**,
-- Home Assistant shows a notification, and the phones chosen under **⋮ → Configure → Timer reminder devices** get a push (until you set that list, the Live Activity phones are used),
+- Home Assistant shows a notification, and the phones chosen under **⚙️ Configure → Phones and notifications** get a push (until you set that list, the Live Activity phones are used),
 - its action runs. If that fails, for example because the smoker is offline, the notification and the card say so.
 
 Stopping the cook, or one probe, removes its running timers without running their actions. Timers survive a Home Assistant restart. One that ended while Home Assistant was off still reminds you, but its action is skipped when it is more than 15 minutes late.
 
 ### Your own meat cuts
 
-The pencil button next to the categories (**Edit cuts** when no probe is on) opens **Meat cuts**. Untick the cuts you don't use; a category with nothing ticked disappears from the card. The pencil next to a cut changes its doneness levels and their temperatures, and **Reset to standard** undoes that for a built-in cut. **Add your own cut** adds one to the selected category with a name and the doneness levels you tick, each with its own target temperature. Only those levels are offered when you pick the cut. The list is stored in Home Assistant, so it is the same for every user, device and instance.
+Open **Settings → Devices & services → Probe-ability → ⚙️ Configure** (the gear next to the instance; in older Home Assistant versions the **Configure** button):
 
-Pick the built-in cut yours **cooks like** if there is one: the prediction model only knows the built-in cuts and uses that one. With *Not sure* it uses the category. The name you typed is never part of the shared dataset; a local export keeps it as `display_name`.
+- **Choose which meat cuts to show**: untick the cuts you don't use. A category with nothing ticked disappears from the card.
+- **Add your own meat cut**: pick its category, give it a name, tick its doneness levels and set a target temperature for each. Only those levels are offered when you pick the cut.
+- **Change or delete a meat cut**: change the doneness levels and temperatures of any cut, including the built-in ones. A built-in cut you changed can be **reset to standard**; a cut of your own can be deleted.
+
+Open cards follow at once, no reload needed. The list is stored in Home Assistant, so it is the same for every user, device and Probe-ability instance, whichever one you open it from.
+
+Pick the built-in cut yours **cooks like** if there is one: the prediction model only knows the built-in cuts and uses that one. If you leave it empty it uses the category. The name you typed is never part of the shared dataset; a local export keeps it as `display_name`.
 
 ### Probe availability
 
@@ -303,7 +309,7 @@ The card checks the probe sensors in real time — the ones configured in the in
 
 | Available probes | UI shown |
 |---|---|
-| **0** | Warning message : no start button. Cuts can still be edited and timers planned |
+| **0** | Warning message : no start button. Timers can still be planned |
 | **1** | Single form, no combined/individual toggle |
 | **2–4** | Full UI with mode toggle; only available probe slots shown in individual mode |
 
@@ -600,7 +606,7 @@ Probe-ability can show the running cook as a **Live Activity** on your phone —
 
 ### Setup
 
-1. **Settings → Devices & services → Probe-ability → ⋮ → Configure**
+1. **Settings → Devices & services → Probe-ability → ⚙️ Configure → Phones and notifications**
 2. Pick one or more phones (`mobile_app_…`) and submit — no restart or reload needed
 3. Start a cook. The activity appears within a few seconds and disappears when you press **Stop** (or when the cook auto-stops)
 

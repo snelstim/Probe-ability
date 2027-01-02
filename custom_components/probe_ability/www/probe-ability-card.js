@@ -167,15 +167,14 @@ function _loadPresets() {
 // Kept by the integration (cuts.py) so every browser shows the same list.  One
 // subscription per page delivers { hidden: ["beef/flank"], custom: [cut …],
 // levels: { "beef/sirloin": [doneness …] } } (levels: changed built-in cuts),
-// and _presets becomes the built-in presets with those applied: custom cuts
-// carry custom: true, hidden ones hidden: true (they stay in the data so a slot
-// or a running cook that already uses one keeps its name).
+// and _presets becomes the built-in presets with those applied.  Hidden cuts
+// carry hidden: true: they stay in the data so a slot or a running cook that
+// already uses one keeps its name.  They are edited in the integration's options.
 
 let _builtInPresets = null;
 let _userCuts = { hidden: [], custom: [] };
 let _cutsConnection = null;          // the connection subscribed on
 const _cards = new Set();            // cards on the page, refreshed on a change
-const _cutListeners = new Set();     // open "Meat cuts" dialogs
 
 function _mergeCuts() {
   if (!_builtInPresets) return;
@@ -187,9 +186,9 @@ function _mergeCuts() {
       cuts: [
         ...cat.cuts.map((c) => {
           const levels = _userCuts.levels?.[`${cat.id}/${c.id}`];
-          return levels ? { ...c, doneness: levels, changed: true } : c;
+          return levels ? { ...c, doneness: levels } : c;
         }),
-        ...(_userCuts.custom || []).filter((c) => c.category === cat.id).map((c) => ({ ...c, custom: true })),
+        ...(_userCuts.custom || []).filter((c) => c.category === cat.id),
       ].map((c) => ({ ...c, hidden: hidden.has(`${cat.id}/${c.id}`) })),
     })),
   };
@@ -203,7 +202,6 @@ function _subscribeCuts(hass) {
     _userCuts = msg;
     _mergeCuts();
     _cards.forEach((card) => card._refreshIdle());
-    _cutListeners.forEach((fn) => fn());
   }, { type: "probe_ability/cuts/subscribe" }).catch((err) => {
     // Integration not loaded (yet), or older than this card: built-in cuts only.
     _cutsConnection = null;
@@ -272,12 +270,7 @@ function _presetSelector(idSuffix, slotState, unit = "C") {
       </button>`;
     })
     .join("");
-  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${catBtns}
-    <button data-pa-action="cuts" title="${t("cuts_edit")}" aria-label="${t("cuts_edit")}"
-      style="padding:4px 8px;border-radius:20px;cursor:pointer;border:1px dashed var(--divider-color);
-             background:none;color:var(--secondary-text-color);">
-      <ha-icon icon="mdi:pencil" style="--mdc-icon-size:16px;"></ha-icon>
-    </button></div>`;
+  let html = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${catBtns}</div>`;
 
   if (!category) return html;
 
@@ -509,7 +502,7 @@ function modeToggle(current) {
 
 // ─── Dialogs ──────────────────────────────────────────────────────────────────
 //
-// The timer and cuts forms are native <dialog>s on document.body, outside the
+// The timer form is a native <dialog> on document.body, outside the
 // card: a running cook redraws the card with every reading, which would fight
 // with a form inside it.
 
@@ -524,15 +517,13 @@ const _DIALOG_CSS = `
   .pa-dialog h2 { margin:0; font-size:1.2em; font-weight:500; overflow-wrap:anywhere; }
   .pa-dialog label.pa-field { display:block; font-size:0.85em; color:var(--secondary-text-color); }
   .pa-dialog label.pa-field > input, .pa-dialog label.pa-field > select { display:block; margin-top:4px; }
-  .pa-dialog input:not([type=checkbox]), .pa-dialog select { width:100%; box-sizing:border-box; padding:10px 12px;
+  .pa-dialog input, .pa-dialog select { width:100%; box-sizing:border-box; padding:10px 12px;
     border:1px solid var(--pa-border); border-radius:8px; font:inherit; font-size:16px;
     background:var(--card-background-color); color:var(--primary-text-color); }
-  .pa-dialog input[type=checkbox] { width:20px; height:20px; margin:0; flex-shrink:0; accent-color:var(--primary-color); }
   .pa-dialog button { font:inherit; font-size:0.9em; cursor:pointer; padding:10px 16px; border-radius:8px;
     border:1px solid var(--pa-border); background:none; color:var(--primary-text-color); }
   .pa-dialog button.pa-primary { border-color:var(--primary-color); background:var(--primary-color);
     color:var(--text-primary-color); font-weight:500; }
-  .pa-dialog button.pa-icon { padding:8px; border:none; color:var(--secondary-text-color); line-height:0; }
   .pa-dialog button:disabled { opacity:0.5; }
   .pa-dialog .pa-row { display:flex; gap:10px; align-items:center; }
   .pa-dialog .pa-row > .pa-field { flex:1; min-width:0; }
@@ -540,12 +531,6 @@ const _DIALOG_CSS = `
   .pa-dialog .pa-error { font-size:0.85em; color:var(--error-color); }
   .pa-dialog .pa-error:empty { display:none; }
   .pa-dialog .pa-end { display:flex; justify-content:flex-end; gap:8px; }
-  .pa-dialog .pa-pills { display:flex; flex-wrap:wrap; gap:6px; }
-  .pa-dialog .pa-pills button { padding:6px 10px; border-radius:20px; font-size:0.82em; }
-  .pa-dialog .pa-level { display:flex; align-items:center; gap:10px; padding:4px 0; }
-  .pa-dialog .pa-level label { flex:1; min-width:0; display:flex; align-items:center; gap:10px; min-height:40px; cursor:pointer; }
-  .pa-dialog .pa-level input[type=number] { width:110px; flex-shrink:0; }
-  .pa-dialog .pa-level:not(:has(input:checked)) input[type=number] { opacity:0.45; }
 `;
 
 // Theme variables the dialog needs, copied from the card: a theme set on one
@@ -825,193 +810,6 @@ function openTimerDialog(card) {
       submit.disabled = false;
     }
   });
-}
-
-// ── Meat cuts ──
-
-function openCutsDialog(card) {
-  if (!_presets) return;
-  const unit = card._tempUnit || "C";
-  let category = _presets.categories[0].id;
-  let editing = null;   // null = the list, {} = a new cut, else the cut being edited
-
-  const dialog = _openDialog(card);
-  const form = dialog.querySelector("form");
-  const cat = () => _presets.categories.find((c) => c.id === category);
-  const send = (msg) => card._hass.callWS(msg);
-  const showError = (err) => {
-    const known = ["name", "exists", "temp", "not_found", "too_many"].includes(err?.code);
-    form.querySelector(".pa-error").textContent = known
-      ? t(`cut_err_${err.code}`, { min: _toDisp(30, unit), max: _toDisp(200, unit) })
-      : _errorText(err);
-  };
-
-  const list = () => {
-    form.innerHTML = `
-      <h2>${t("cuts_title")}</h2>
-      <div class="pa-hint">${t("cuts_hint")}</div>
-      <div class="pa-pills">${_presets.categories.map((c) => `
-        <button type="button" data-cat="${c.id}" aria-pressed="${c.id === category}"
-          class="${c.id === category ? "pa-primary" : ""}">${c.icon} ${_displayLabel(c, "category")}</button>`).join("")}
-      </div>
-      <div>${cat().cuts.map((c) => {
-        const name = _displayLabel(c, "cut");
-        return `
-        <div class="pa-row" style="min-height:40px;">
-          <label class="pa-row" style="flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere;">
-            <input type="checkbox" data-show="${c.id}"${c.hidden ? "" : " checked"}><span>${name}${c.changed ? ` <span class="pa-hint">${t("cut_changed")}</span>` : ""}</span></label>
-          <button type="button" class="pa-icon" data-edit="${c.id}" title="${t("cut_edit", { name })}"
-            aria-label="${t("cut_edit", { name })}"><ha-icon icon="mdi:pencil"></ha-icon></button>
-          ${c.custom ? `
-          <button type="button" class="pa-icon" data-delete="${c.id}" title="${t("cut_delete", { name })}"
-            aria-label="${t("cut_delete", { name })}"><ha-icon icon="mdi:delete-outline"></ha-icon></button>` : ""}
-        </div>`;
-      }).join("")}</div>
-      <div class="pa-error" role="alert"></div>
-      <div class="pa-end" style="justify-content:space-between;">
-        <button type="button" data-new>＋ ${t("cut_new")}</button>
-        <button type="button" class="pa-primary" data-close>${t("close")}</button>
-      </div>`;
-  };
-
-  const edit = () => {
-    const temps = Object.fromEntries((editing.doneness || []).map((d) => [d.id, d.temp]));
-    // Bread is only ever "baked", meat never is.
-    const levels = new Map();
-    const typical = {};
-    for (const c of _builtInPresets.categories) {
-      if ((c.id === "bread") !== (category === "bread")) continue;
-      for (const cut of c.cuts) for (const d of cut.doneness) {
-        levels.set(d.id, d);
-        if (!typical[d.id] || (c.id === category && !typical[d.id].own)) {
-          typical[d.id] = { temp: d.temp, own: c.id === category };
-        }
-      }
-    }
-    const builtIn = _builtInPresets.categories.find((c) => c.id === category).cuts;
-    // Of a built-in cut only the levels can change; one left out shows its own
-    // standard temperature.
-    const standard = editing.id && !editing.custom ? builtIn.find((c) => c.id === editing.id) : null;
-    standard?.doneness.forEach((d) => { typical[d.id] = { temp: d.temp, own: true }; });
-    form.innerHTML = `
-      <h2>${editing.id ? t("cut_edit", { name: standard ? _displayLabel(standard, "cut") : _esc(editing.label) }) : t("cut_new")} · ${cat().icon} ${_displayLabel(cat(), "category")}</h2>
-      ${standard ? "" : `<label class="pa-field">${t("cut_name")}
-        <input name="label" maxlength="40" autocomplete="off" placeholder="${t("cut_name_hint")}" value="${_esc(editing.label)}"></label>
-      <div>
-        <label class="pa-field">${t("cut_like")}
-          <select name="like"><option value="">${t("cut_like_none")}</option>
-          ${builtIn.map((c) => `<option value="${c.id}"${c.id === editing.like ? " selected" : ""}>${_displayLabel(c, "cut")}</option>`).join("")}
-          </select></label>
-        <div class="pa-hint" style="margin-top:4px;">${t("cut_like_hint")}</div>
-      </div>`}
-      <div>
-        <div class="pa-hint" style="margin-bottom:8px;">${t("cut_temps", { unit: _unitLabel(unit) })}</div>
-        ${[...levels.values()].map((d) => `
-        <div class="pa-level">
-          <label><input type="checkbox" data-level="${d.id}"${temps[d.id] != null ? " checked" : ""}>${_displayLabel(d, "doneness")}</label>
-          <input type="number" inputmode="decimal" step="any" data-doneness="${d.id}" aria-label="${_displayLabel(d, "doneness")} (${_unitLabel(unit)})"
-            value="${_toDisp(temps[d.id] ?? typical[d.id].temp, unit)}">
-        </div>`).join("")}
-      </div>
-      <div class="pa-error" role="alert"></div>
-      <div class="pa-end">
-        ${editing.changed ? `<button type="button" data-reset style="margin-right:auto;">${t("cut_reset")}</button>` : ""}
-        <button type="button" data-back>${t("cancel")}</button>
-        <button type="submit" class="pa-primary">${t("save")}</button>
-      </div>`;
-    if (standard) return;
-    form.elements.namedItem("label").focus();
-
-    // "Cooks like" suggests that cut's levels, until the user picks their own.
-    const levelBox = (id) => form.querySelector(`[data-level="${id}"]`);
-    let suggest = !editing.id;
-    form.elements.namedItem("like").addEventListener("change", (e) => {
-      if (!suggest) return;
-      const like = builtIn.find((c) => c.id === e.target.value);
-      for (const id of levels.keys()) {
-        const d = like?.doneness.find((x) => x.id === id);
-        levelBox(id).checked = !!d;
-        form.querySelector(`[data-doneness="${id}"]`).value = _toDisp(d?.temp ?? typical[id].temp, unit);
-      }
-    });
-    form.querySelectorAll("[data-level], [data-doneness]").forEach((el) => {
-      el.addEventListener("input", () => { suggest = false; });
-    });
-  };
-
-  // Changing a temperature ticks its level.
-  form.addEventListener("input", (e) => {
-    const id = e.target.dataset.doneness;
-    if (id) form.querySelector(`[data-level="${id}"]`).checked = true;
-  });
-
-  form.addEventListener("click", async (e) => {
-    const btn = e.target.closest("button");
-    if (!btn) return;
-    const d = btn.dataset;
-    const own = (id) => cat().cuts.find((c) => c.id === id);
-    if ("close" in d) dialog.close();
-    else if ("back" in d) { editing = null; list(); }
-    else if ("reset" in d) {
-      try {
-        await send({ type: "probe_ability/cuts/levels", category, cut: editing.id });
-        editing = null;
-        list();
-      } catch (err) { showError(err); }
-    }
-    else if ("new" in d) { editing = {}; edit(); }
-    else if (d.cat) { category = d.cat; list(); }
-    else if (d.edit) { editing = own(d.edit) || {}; edit(); }
-    else if (d.delete) {
-      if (!confirm(t("cut_delete_confirm", { name: own(d.delete)?.label }))) return;
-      try { await send({ type: "probe_ability/cuts/delete", cut: d.delete }); } catch (err) { showError(err); }
-    }
-  });
-  form.addEventListener("change", async (e) => {
-    const cut = e.target.dataset.show;
-    if (!cut) return;
-    try {
-      await send({ type: "probe_ability/cuts/hide", category, cut, hidden: !e.target.checked });
-    } catch (err) {
-      e.target.checked = !e.target.checked;
-      showError(err);
-    }
-  });
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!editing) return;
-    const doneness = [...form.querySelectorAll("[data-doneness]")]
-      .filter((el) => form.querySelector(`[data-level="${el.dataset.doneness}"]`).checked)
-      .map((el) => ({ id: el.dataset.doneness, temp: _fromDisp(parseFloat(el.value), unit) }));
-    try {
-      await send(editing.id && !editing.custom ? {
-        type: "probe_ability/cuts/levels", category, cut: editing.id, doneness,
-      } : {
-        type: "probe_ability/cuts/save",
-        cut: {
-          ...(editing.id ? { id: editing.id } : {}),
-          category,
-          label: form.elements.namedItem("label").value,
-          like: form.elements.namedItem("like").value || null,
-          doneness,
-        },
-      });
-      editing = null;
-      list();
-    } catch (err) { showError(err); }
-  });
-
-  // The list follows every change, also one made elsewhere; a form being
-  // filled in is left alone.
-  const refresh = () => {
-    if (editing) return;
-    const focused = document.activeElement?.dataset?.show;
-    list();
-    if (focused) form.querySelector(`[data-show="${focused}"]`)?.focus();
-  };
-  _cutListeners.add(refresh);
-  dialog.addEventListener("close", () => _cutListeners.delete(refresh));
-  list();
 }
 
 // ─── Main card ────────────────────────────────────────────────────────────────
@@ -1847,8 +1645,8 @@ class CookPredictorCard extends HTMLElement {
     }
   }
 
-  // No cook can be started, but cuts can be edited and timers planned: that is
-  // often done before the thermometer is switched on.
+  // No cook can be started, but timers can be planned: that is often done
+  // before the thermometer is switched on.
   _renderNoSensors(attrs) {
     this._html = `
       <ha-card>
@@ -1868,13 +1666,6 @@ class CookPredictorCard extends HTMLElement {
               ${t("no_probe_sensors_hint")}
             </div>
           </div>`}
-          <div style="text-align:center;">
-            <button data-pa-action="cuts"
-              style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:20px;cursor:pointer;
-                     border:1px dashed var(--divider-color);background:none;color:var(--secondary-text-color);font-size:0.85em;">
-              <ha-icon icon="mdi:pencil" style="--mdc-icon-size:16px;"></ha-icon>${t("cuts_edit")}
-            </button>
-          </div>
           ${this._hideNoData ? "" : this._timersSection(attrs)}
         </div>
       </ha-card>`;
@@ -2242,7 +2033,6 @@ class CookPredictorCard extends HTMLElement {
   _onAction(e) {
     const btn = e.target.closest?.("[data-pa-action]");
     if (!btn || !this.contains(btn)) return;
-    if (btn.dataset.paAction === "cuts") openCutsDialog(this);
     if (btn.dataset.paAction === "timer-add") openTimerDialog(this);
     if (btn.dataset.paAction === "timer-remove") {
       btn.disabled = true;

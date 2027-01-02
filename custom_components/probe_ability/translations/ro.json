@@ -45,7 +45,7 @@
   },
   "options": {
     "step": {
-      "init": {
+      "phones": {
         "title": "Activități live (aplicație însoțitoare)",
         "description": "Afișează o activitate live pe telefon cât timp procesul de gătire e în desfășurare: temperatura curentă, bara de progres și o numărătoare inversă până la timpul de finalizare estimat. Necesită aplicația Home Assistant Companion pe iOS 17.2+ sau Android 16+ și Home Assistant 2026.7 sau mai nou pentru iOS.{ha_version_note}",
         "data": {
@@ -53,6 +53,28 @@
         },
         "data_description": {
           "live_activity_targets": "O activitate live pentru fiecare dispozitiv selectat. Lasă gol pentru a dezactiva."
+        }
+      },
+      "cuts_show": {
+        "data": {
+          "beef": "Vită",
+          "pork": "Porc",
+          "poultry": "Pasăre",
+          "lamb": "Miel",
+          "other": "Altele",
+          "bread": "Pâine"
+        }
+      },
+      "cut_temps": {
+        "data": {
+          "rare": "În sânge",
+          "medium_rare": "Mediu în sânge",
+          "medium": "Mediu",
+          "medium_well": "Mediu spre bine făcut",
+          "well_done": "Bine făcut",
+          "fall_apart": "Se desprinde de pe os",
+          "pulled": "Fraged (pulled)",
+          "baked": "Copt"
         }
       }
     }

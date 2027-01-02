@@ -46,6 +46,15 @@
   "options": {
     "step": {
       "init": {
+        "title": "Probe-ability",
+        "menu_options": {
+          "phones": "Phones and notifications",
+          "cuts_show": "Choose which meat cuts to show",
+          "cut_add": "Add your own meat cut",
+          "cut_edit": "Change or delete a meat cut"
+        }
+      },
+      "phones": {
         "title": "Phones (Companion app)",
         "description": "Live Activities show a running cook on your phone: current temperature, ambient temperature, progress bar and a countdown to the estimated finish. They require the Home Assistant Companion app on iOS 17.2+ or Android 16+, and Home Assistant 2026.7 or newer for iOS. Timer reminders are ordinary notifications and work on any version.{ha_version_note}",
         "data": {
@@ -58,7 +67,82 @@
           "live_activity_show_ambient": "Adds the ambient (pit / oven) temperature next to the probe temperature.",
           "timer_targets": "These phones get a notification when a cook timer finishes. Leave empty for a notification in Home Assistant only."
         }
+      },
+      "cut_levels": {
+        "data": {
+          "name": "Name",
+          "like": "Cooks like",
+          "levels": "Doneness levels to offer"
+        },
+        "title": "{cut}",
+        "description": "The temperatures come next.",
+        "data_description": {
+          "like": "Helps the time prediction. Leave empty if you are not sure. If you tick no levels below, you get the ones of this cut."
+        }
+      },
+      "cuts_show": {
+        "data": {
+          "beef": "Beef",
+          "pork": "Pork",
+          "poultry": "Poultry",
+          "lamb": "Lamb",
+          "bread": "Bread",
+          "other": "Other"
+        },
+        "title": "Meat cuts to show",
+        "description": "Untick the cuts you don't use. A category with nothing ticked disappears from the card. This applies to every Probe-ability card in this Home Assistant."
+      },
+      "cut_temps": {
+        "data": {
+          "rare": "Rare",
+          "medium_rare": "Medium Rare",
+          "medium": "Medium",
+          "medium_well": "Medium Well",
+          "well_done": "Well Done",
+          "fall_apart": "Fall Apart",
+          "pulled": "Pulled",
+          "baked": "Baked"
+        },
+        "title": "{cut}",
+        "description": "Set the target temperature of each level."
+      },
+      "cut_add": {
+        "title": "Add your own meat cut",
+        "data": {
+          "category": "Category"
+        }
+      },
+      "cut_edit": {
+        "title": "Change or delete a meat cut",
+        "data": {
+          "cut": "Cut"
+        }
+      },
+      "cut_menu": {
+        "title": "Change a meat cut",
+        "description": "{cut}",
+        "menu_options": {
+          "cut_levels": "Change it",
+          "cut_delete": "Delete it",
+          "cut_reset": "Reset to standard"
+        }
+      },
+      "cut_delete": {
+        "title": "Delete {cut}?",
+        "description": "The cut disappears from every card. A cook that is running with it continues."
+      },
+      "cut_reset": {
+        "title": "Reset {cut}?",
+        "description": "This brings back its standard doneness levels and temperatures."
       }
+    },
+    "error": {
+      "name": "Enter a name.",
+      "exists": "There is already a cut with this name.",
+      "not_found": "This cut no longer exists.",
+      "too_many": "You have reached the maximum number of cuts.",
+      "levels": "Tick at least one level.",
+      "temp": "Enter a temperature within the allowed range."
     }
   },
   "selector": {
@@ -238,30 +322,8 @@
         "timer_err_value": "Enter a value from {min} to {max}.",
         "dismiss": "Dismiss",
         "seconds_short": "s",
-        "save": "Save",
         "cancel": "Cancel",
-        "close": "Close",
-        "failed": "That did not work: {error}",
-        "cuts_edit": "Edit cuts",
-        "cuts_title": "Meat cuts",
-        "cuts_hint": "Untick the cuts you don't use, or edit their temperatures. Changes apply to everyone using this Home Assistant.",
-        "cut_new": "Add your own cut",
-        "cut_edit": "Edit {name}",
-        "cut_changed": "(changed)",
-        "cut_reset": "Reset to standard",
-        "cut_delete": "Delete {name}",
-        "cut_delete_confirm": "Delete {name}?",
-        "cut_name": "Name",
-        "cut_name_hint": "e.g. Picanha",
-        "cut_like": "Cooks like",
-        "cut_like_none": "Not sure",
-        "cut_like_hint": "Helps the time prediction and suggests the doneness levels.",
-        "cut_temps": "Tick the doneness levels you want and set their temperature ({unit}).",
-        "cut_err_name": "Enter a name.",
-        "cut_err_exists": "There is already a cut with this name.",
-        "cut_err_temp": "Tick at least one level, with a temperature from {min} to {max}.",
-        "cut_err_not_found": "This cut no longer exists.",
-        "cut_err_too_many": "You have reached the maximum number of cuts."
+        "failed": "That did not work: {error}"
       }
     },
     "preset_category": {
@@ -345,14 +407,30 @@
   },
   "entity": {
     "sensor": {
-      "time_remaining": { "name": "Time remaining" },
-      "time_remaining_probe2": { "name": "Time remaining (probe 2)" },
-      "time_remaining_probe3": { "name": "Time remaining (probe 3)" },
-      "time_remaining_probe4": { "name": "Time remaining (probe 4)" },
-      "estimated_completion": { "name": "Estimated completion" },
-      "estimated_completion_probe2": { "name": "Estimated completion (probe 2)" },
-      "estimated_completion_probe3": { "name": "Estimated completion (probe 3)" },
-      "estimated_completion_probe4": { "name": "Estimated completion (probe 4)" }
+      "time_remaining": {
+        "name": "Time remaining"
+      },
+      "time_remaining_probe2": {
+        "name": "Time remaining (probe 2)"
+      },
+      "time_remaining_probe3": {
+        "name": "Time remaining (probe 3)"
+      },
+      "time_remaining_probe4": {
+        "name": "Time remaining (probe 4)"
+      },
+      "estimated_completion": {
+        "name": "Estimated completion"
+      },
+      "estimated_completion_probe2": {
+        "name": "Estimated completion (probe 2)"
+      },
+      "estimated_completion_probe3": {
+        "name": "Estimated completion (probe 3)"
+      },
+      "estimated_completion_probe4": {
+        "name": "Estimated completion (probe 4)"
+      }
     }
   },
   "services": {

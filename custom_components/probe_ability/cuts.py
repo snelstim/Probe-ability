@@ -22,7 +22,7 @@ MAX_TEMP_C = 200.0
 
 
 class CutError(ValueError):
-    """A rejected change; ``code`` selects the card's message (cut_err_<code>)."""
+    """A rejected change; ``code`` is the key of the options flow's error text."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -34,7 +34,7 @@ class CutLibrary:
 
     def __init__(self, presets: dict, saved: dict | None = None) -> None:
         self._categories = {c["id"]: c for c in presets["categories"]}
-        self._doneness: dict[str, str] = {
+        self._doneness: dict[str, str] = {   # id → English name, mildest first
             d["id"]: d["label"]
             for category in presets["categories"]
             for cut in category["cuts"]
@@ -74,20 +74,69 @@ class CutLibrary:
         cuts = self._categories[category]["cuts"]
         return next((c for c in cuts if c["id"] == cut_id), None)
 
+    # ── Views ────────────────────────────────────────────────────────────
+
+    @property
+    def categories(self) -> dict[str, str]:
+        """Category id → English name."""
+        return {c["id"]: c["label"] for c in self._categories.values()}
+
+    def cuts(self, category: str) -> list[dict]:
+        """A category's cuts as the card shows them, hidden ones included."""
+        return [
+            {
+                **cut,
+                "doneness": self._levels.get(f"{category}/{cut['id']}", cut["doneness"]),
+                "custom": custom,
+                "changed": f"{category}/{cut['id']}" in self._levels,
+                "hidden": f"{category}/{cut['id']}" in self._hidden,
+            }
+            for custom, cuts in (
+                (False, self._categories[category]["cuts"]),
+                (True, [c for c in self._custom if c["category"] == category]),
+            )
+            for cut in cuts
+        ]
+
+    def levels(self, category: str) -> dict[str, str]:
+        """The doneness levels that make sense there, id → English name.
+
+        Bread is only ever "baked", meat never is.
+        """
+        offered = {
+            d["id"]
+            for c in self._categories.values()
+            if (c["id"] == "bread") == (category == "bread")
+            for cut in c["cuts"]
+            for d in cut["doneness"]
+        }
+        return {id_: label for id_, label in self._doneness.items() if id_ in offered}
+
+    def suggested_temp(self, category: str, level: str, cut_id: str | None = None) -> float:
+        """A level's usual temperature: of that built-in cut, else of the category,
+        else of any cut that has it."""
+        cut = self._built_in(category, cut_id) if cut_id else None
+        everything = [c for cat in self._categories.values() for c in cat["cuts"]]
+        for c in [*([cut] if cut else []), *self._categories[category]["cuts"], *everything]:
+            for d in c["doneness"]:
+                if d["id"] == level:
+                    return float(d["temp"])
+        raise CutError("not_found")
+
     # ── Changes ──────────────────────────────────────────────────────────
 
-    def set_hidden(self, category: str, cut_id: str, hidden: bool) -> None:
-        """Hide or show a cut.  Keyed with its category: "shoulder" is in two."""
-        if category not in self._categories or not (
-            self._built_in(category, cut_id)
-            or any(c["id"] == cut_id and c["category"] == category for c in self._custom)
-        ):
-            raise CutError("not_found")
-        key = f"{category}/{cut_id}"
-        if hidden:
-            self._hidden.add(key)
-        else:
-            self._hidden.discard(key)
+    def set_shown(self, shown: dict[str, list[str]]) -> None:
+        """Show exactly these cuts in the given categories and hide their others.
+
+        Keyed with the category: "shoulder" is in two.
+        """
+        for category, ids in shown.items():
+            for cut in self.cuts(category):
+                key = f"{category}/{cut['id']}"
+                if cut["id"] in ids:
+                    self._hidden.discard(key)
+                else:
+                    self._hidden.add(key)
         self._changed()
 
     def _check_levels(self, levels: list | None) -> list[dict]:
@@ -121,6 +170,18 @@ class CutLibrary:
             self._levels[key] = doneness
         self._changed()
 
+    def check_label(self, category: str, label: str | None, cut_id: str | None = None) -> str:
+        """Tidy and validate the name of a custom cut (``cut_id``: the one renamed)."""
+        label = " ".join(str(label or "").split())[:MAX_LABEL].strip()
+        if not label:
+            raise CutError("name")
+        taken = [c["label"] for c in self._categories[category]["cuts"]] + [
+            c["label"] for c in self._custom if c["category"] == category and c["id"] != cut_id
+        ]
+        if label.casefold() in (name.casefold() for name in taken):
+            raise CutError("exists")
+        return label
+
     def save(self, cut: dict) -> str:
         """Add a cut, or replace the custom one with the same ``id``."""
         category = cut.get("category")
@@ -133,15 +194,7 @@ class CutLibrary:
         if index is None and len(self._custom) >= MAX_CUSTOM_CUTS:
             raise CutError("too_many")
 
-        label = " ".join(str(cut.get("label") or "").split())[:MAX_LABEL].strip()
-        if not label:
-            raise CutError("name")
-        taken = [c["label"] for c in self._categories[category]["cuts"]] + [
-            c["label"] for c in self._custom if c["category"] == category and c["id"] != cut_id
-        ]
-        if label.casefold() in (name.casefold() for name in taken):
-            raise CutError("exists")
-
+        label = self.check_label(category, cut.get("label"), cut_id)
         like = cut.get("like") or None
         if like and not self._built_in(category, like):
             raise CutError("not_found")

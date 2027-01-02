@@ -152,7 +152,6 @@ used = set(re.findall(r"\bt\(\s*\"(\w+)\"", card_src)) | set(re.findall(r"tkey:\
 # every value it can take.  A new dynamic key fails below until it is listed here.
 DYNAMIC_KEYS = {
     "mode_": ("combined", "individual"),
-    "cut_err_": ("name", "exists", "temp", "not_found", "too_many"),   # cuts.CutError codes
 }
 dynamic = set(re.findall(r"\bt\(\s*`(\w+)\$\{", card_src))
 check("card: every runtime-built key prefix is known", dynamic <= set(DYNAMIC_KEYS),
@@ -176,6 +175,16 @@ for level in ("category", "cut", "doneness"):
     check(f"preset_{level}: every id has a name", not missing, ", ".join(missing))
     differ = sorted({o["id"] for o in objs if o["id"] in names and names[o["id"]] != o["label"]})
     check(f"preset_{level}: English name equals the canonical label", not differ, ", ".join(differ))
+
+# The options flow: every cuts.CutError code, and a name per category / doneness field
+errors = set(re.findall(r'CutError\("(\w+)"\)', (PKG / "cuts.py").read_text(encoding="utf-8")))
+check("options: every CutError has a message", errors <= set(en["options"]["error"]))
+steps = en["options"]["step"]
+flow_src = (PKG / "config_flow.py").read_text(encoding="utf-8")
+asked = set(re.findall(r"async def async_step_(\w+)", flow_src.split("class ProbeAbilityOptionsFlow")[1]))
+check("options: every step has texts", asked == set(steps), ", ".join(sorted(asked ^ set(steps))))
+for level, step in (("category", "cuts_show"), ("doneness", "cut_temps")):
+    check(f"options: {step} names every {level}", steps[step]["data"] == options(en, f"preset_{level}"))
 
 backend = options(en, "backend")
 py_src = "\n".join(p.read_text(encoding="utf-8") for p in PKG.glob("*.py"))

@@ -42,17 +42,18 @@ def test_changes() -> None:
     check("doneness gets its canonical name", saved["doneness"][0]["label"] == "Medium Rare")
     cuts.save({**PICANHA, "id": cut_id, "label": "Rump cap"})
     check("edited in place", [c["label"] for c in cuts.to_dict()["custom"]] == ["Rump cap"])
-    cuts.set_hidden("pork", "shoulder", True)
+    cuts.set_shown({"pork": ["loin", "belly", "rib_pork"]})
     check("hidden per category (lamb has a shoulder too)", cuts.to_dict()["hidden"] == ["pork/shoulder"])
     check("survives the store", CutLibrary(PRESETS, json.loads(json.dumps(cuts.to_dict()))).to_dict()
           == cuts.to_dict())
-    cuts.set_hidden("pork", "shoulder", False)
-    cuts.set_hidden("beef", cut_id, True)
+    cuts.set_shown({"pork": ["loin", "shoulder", "belly", "rib_pork"]})
+    cuts.set_shown({"beef": [c["id"] for c in PRESETS["categories"][0]["cuts"]]})
+    check("a custom cut can be hidden", cuts.to_dict()["hidden"] == [f"beef/{cut_id}"])
     cuts.delete(cut_id)
     check("deleting leaves nothing behind", cuts.to_dict() == {"hidden": [], "custom": [], "levels": {}})
     check("listeners hear every change", len(changes) == 6)
     unsubscribe()
-    cuts.set_hidden("beef", "flank", True)
+    cuts.set_shown({"beef": []})
     check("until they unsubscribe", len(changes) == 6)
 
 
@@ -74,7 +75,6 @@ def test_rejected() -> None:
     ):
         check(label, code(lambda c=change: cuts.save({**PICANHA, **c})) == expected)
     check("a built-in cut can't be deleted", code(lambda: cuts.delete("sirloin")) == "not_found")
-    check("an unknown cut can't be hidden", code(lambda: cuts.set_hidden("beef", "belly", True)) == "not_found")
     check("nothing was changed by any of it", len(cuts.to_dict()["custom"]) == 1)
 
 

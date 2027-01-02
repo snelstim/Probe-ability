@@ -2158,13 +2158,14 @@ class CookPredictorCard extends HTMLElement {
   }
 
   // The ring/graph switch for `key` (see _viewFor).  `float` pins it to the
-  // top-right corner of a position:relative wrapper (used over the ring); the
+  // top-right corner of a position:relative wrapper, above the ring (which is
+  // positioned too and would otherwise take the button's clicks); the
   // graph carries it in its own header row instead.
   _viewToggle(id, float, key) {
     const next = this._viewFor(key) === "graph" ? "ring" : "graph";
     const label = next === "graph" ? t("switch_to_graph") : t("switch_to_ring");
     return `<button id="${id}" class="pa-view-toggle" data-view-key="${key}" title="${label}" aria-label="${label}"
-        style="${float ? "position:absolute;top:0;right:0;" : ""}background:none;border:none;padding:2px;margin:0;
+        style="${float ? "position:absolute;top:0;right:0;z-index:1;" : ""}background:none;border:none;padding:2px;margin:0;
                cursor:pointer;color:var(--secondary-text-color);line-height:0;flex-shrink:0;">
         <ha-icon icon="${next === "graph" ? "mdi:chart-line" : "mdi:timer-outline"}" style="--mdc-icon-size:20px;"></ha-icon>
       </button>`;

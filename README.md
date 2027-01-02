@@ -216,7 +216,7 @@ Once enough data is collected:
 
 ### Done
 
-When the target temperature is reached the card shows a completion screen. Press **New Cook** to reset and start again.
+When the target temperature is reached the card shows a completion screen. Press **New Cook** to reset and start again. It asks first only while a timer is still running, because that timer stops with the cook.
 
 ### Naming probes
 

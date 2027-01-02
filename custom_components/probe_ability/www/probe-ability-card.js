@@ -2797,7 +2797,7 @@ class CookPredictorCard extends HTMLElement {
         </div>
       </ha-card>`;
 
-    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), t("yes_cancel"));
+    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), { yes: t("yes_cancel") });
   }
 
   // ── Active ────────────────────────────────────────────────────────────
@@ -3071,7 +3071,7 @@ class CookPredictorCard extends HTMLElement {
       }
     }
     this._wireViewToggles();
-    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), t("yes_cancel"));
+    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), { yes: t("yes_stop") });
   }
 
   _renderActiveIndividual(state, attrs) {
@@ -3444,10 +3444,9 @@ class CookPredictorCard extends HTMLElement {
     this.querySelectorAll(".cp-stop-probe").forEach((btn) => {
       const idx = parseInt(btn.dataset.index, 10);
       const pd = probeData[idx];
-      const label = pd.phase === "collecting" ? t("yes_cancel")
-                  : pd.phase === "done"       ? t("yes_new_cook")
-                  :                             t("yes_stop");
-      this._addStopConfirm(btn, () => this._callStop(idx), label);
+      const prompt = pd.phase === "done" ? this._newCookPrompt(attrs, idx)
+        : { yes: t(pd.phase === "collecting" ? "yes_cancel" : "yes_stop") };
+      this._addStopConfirm(btn, () => this._callStop(idx), prompt);
     });
 
     // Start buttons for idle probe slots inside the active-individual view
@@ -3497,7 +3496,7 @@ class CookPredictorCard extends HTMLElement {
         </div>
       </ha-card>`;
 
-    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), t("yes_cancel"));
+    this._addStopConfirm(this.querySelector("#cp-stop"), () => this._callStop(), this._newCookPrompt(attrs));
   }
 
   // ── Temperature display ───────────────────────────────────────────────
@@ -3533,36 +3532,50 @@ class CookPredictorCard extends HTMLElement {
 
   // ── Stop confirmation ─────────────────────────────────────────────────
 
-  // Replaces `btn` with an inline "Are you sure?" prompt.
+  // What New Cook asks first, for probe i or (without i) the whole cook: nothing,
+  // as the cook is done — unless a timer is still counting down (the meat is
+  // resting, say), because the integration drops it with the cook.
+  _newCookPrompt(attrs, i) {
+    const othersCook = i != null && (attrs.probe_active || []).some((on, n) => on && n !== i);
+    const running = (attrs.timers || []).some((x) => x.due_ts && !x.finished
+      && (i == null || x.probe === i || (x.probe == null && !othersCook)));
+    return running
+      ? { question: t("new_cook_stops_timer"), yes: t("yes_new_cook"), no: t("keep_timer") }
+      : null;
+  }
+
+  // Replaces `btn` with an inline "Are you sure?" prompt: { yes, no, question },
+  // the last two optional.  Without a prompt the button acts at once.
   // Confirming calls stopFn(); denying restores the original button.
   // If HA pushes a state update while the prompt is open it will be wiped
   // by the re-render — the user simply clicks Stop again.
-  _addStopConfirm(btn, stopFn, confirmLabel) {
-    // The label follows the phase (cancel while collecting, stop later), so
-    // it is stored on the button each render and read when clicked.
-    btn.dataset.confirmLabel = confirmLabel == null ? t("yes_stop") : confirmLabel;
+  _addStopConfirm(btn, stopFn, prompt) {
+    // The prompt follows the phase (cancel while collecting, stop later, none
+    // when done), so it is stored on the button each render and read when clicked.
+    btn._prompt = prompt;
     if (btn.dataset.wired) return;
     btn.dataset.wired = "1";
     btn.addEventListener("click", () => {
-      const label = btn.dataset.confirmLabel;
+      const ask = btn._prompt;
+      if (!ask) { stopFn(); return; }
       this._confirmPending = true;   // block hass() re-renders while prompt is open
       const wrapper = document.createElement("div");
       wrapper.style.cssText = "margin-top:4px;";
       wrapper.innerHTML = `
         <div style="font-size:0.82em;color:var(--error-color);text-align:center;margin-bottom:6px;font-weight:500;">
-          ${t("are_you_sure")}
+          ${ask.question || t("are_you_sure")}
         </div>
         <div style="display:flex;gap:6px;">
           <button class="cp-confirm-yes"
             style="flex:1;padding:8px;background:var(--error-color);color:white;
                    border:none;border-radius:6px;font-size:0.82em;cursor:pointer;font-weight:500;">
-            ${label}
+            ${ask.yes}
           </button>
           <button class="cp-confirm-no"
             style="flex:1;padding:8px;background:none;color:var(--primary-text-color);
                    border:1px solid var(--divider-color);border-radius:6px;
                    font-size:0.82em;cursor:pointer;">
-            ${t("keep_cooking")}
+            ${ask.no || t("keep_cooking")}
           </button>
         </div>`;
       btn.replaceWith(wrapper);

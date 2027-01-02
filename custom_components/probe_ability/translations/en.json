@@ -134,6 +134,8 @@
         "yes_stop": "Yes, stop",
         "yes_new_cook": "Yes, new cook",
         "keep_cooking": "Keep cooking",
+        "new_cook_stops_timer": "A timer is still running. It stops when you start a new cook.",
+        "keep_timer": "Keep the timer",
         "entity_not_found": "Entity not found: {entity}",
         "err_define_entity": "Please define an entity (time_remaining sensor)",
         "switch_to_temp": "Switch to temperature view",
